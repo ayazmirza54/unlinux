@@ -2,7 +2,7 @@
 //! 4 KiB pages, and loads/stores go through a small direct-mapped TLB. Accesses
 //! to unmapped pages set `FAULT`, which the scheduler turns into SIGSEGV.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const PAGE: u64 = 4096;
 pub type Page = Box<[u8; PAGE as usize]>;
@@ -14,6 +14,8 @@ pub fn page_up(x: u64) -> u64 {
 #[derive(Clone, Default)]
 pub struct Mm {
     pages: HashMap<u64, Page>,
+    /// Anonymous regions (start -> end) whose pages appear, zeroed, on first touch.
+    vmas: BTreeMap<u64, u64>,
     pub brk_start: u64,
     pub brk: u64,
     pub mmap_next: u64,
@@ -28,7 +30,15 @@ impl Mm {
             v += 1;
         }
     }
-    pub fn unmap(&mut self, a: u64, len: u64) {
+    /// Reserves [a, a+len) for demand paging: nothing is allocated until touched.
+    pub fn reserve(&mut self, a: u64, len: u64) {
+        self.vmas.insert(a, a + page_up(len));
+    }
+    fn in_vma(&self, a: u64) -> bool {
+        self.vmas.range(..=a).next_back().is_some_and(|(_, e)| a < *e)
+    }
+    /// Drops the pages of [a, a+len) but keeps the region: it reads back as zeros.
+    pub fn discard(&mut self, a: u64, len: u64) {
         let mut v = a / PAGE;
         while v * PAGE < a + len {
             self.pages.remove(&v);
@@ -36,11 +46,36 @@ impl Mm {
         }
         flush();
     }
+    pub fn unmap(&mut self, a: u64, len: u64) {
+        let (lo, hi) = (a & !(PAGE - 1), page_up(a + len));
+        if hi - lo < (self.pages.len() as u64) * PAGE {
+            self.discard(lo, hi - lo);
+        } else {
+            self.pages.retain(|v, _| v * PAGE < lo || v * PAGE >= hi);
+            flush();
+        }
+        // carve [lo, hi) out of the regions
+        let hit: Vec<(u64, u64)> = self.vmas.range(..hi).filter(|(_, e)| **e > lo).map(|(&s, &e)| (s, e)).collect();
+        for (s, e) in hit {
+            self.vmas.remove(&s);
+            if s < lo {
+                self.vmas.insert(s, lo);
+            }
+            if e > hi {
+                self.vmas.insert(hi, e);
+            }
+        }
+    }
     pub fn pages_len(&self) -> usize {
         self.pages.len()
     }
     pub fn mapped(&self, a: u64, len: u64) -> bool {
-        (a / PAGE..page_up(a + len) / PAGE).all(|v| self.pages.contains_key(&v))
+        (a / PAGE..page_up(a + len) / PAGE).all(|v| self.pages.contains_key(&v) || self.in_vma(v * PAGE))
+    }
+    /// Whether no page or region overlaps [a, a+len).
+    pub fn is_free(&self, a: u64, len: u64) -> bool {
+        let hi = a + page_up(len);
+        !self.vmas.range(..hi).any(|(_, e)| *e > a) && !(a / PAGE..hi / PAGE).any(|v| self.pages.contains_key(&v))
     }
     /// Writes into this (not necessarily current) address space, mapping as needed.
     pub fn write(&mut self, a: u64, data: &[u8]) {
@@ -56,10 +91,11 @@ impl Mm {
     }
     /// Moves pages [old, old+len) to `new` (mremap).
     pub fn relocate(&mut self, old: u64, new: u64, len: u64) {
-        for k in 0..page_up(len) / PAGE {
-            if let Some(p) = self.pages.remove(&(old / PAGE + k)) {
-                self.pages.insert(new / PAGE + k, p);
-            }
+        let moved: Vec<(u64, Page)> = (0..page_up(len) / PAGE).filter_map(|k| self.pages.remove(&(old / PAGE + k)).map(|p| (k, p))).collect();
+        self.unmap(old, len);
+        self.reserve(new, len);
+        for (k, p) in moved {
+            self.pages.insert(new / PAGE + k, p);
         }
         flush();
     }
@@ -68,7 +104,7 @@ impl Mm {
         loop {
             self.mmap_next -= page_up(len);
             let a = self.mmap_next;
-            if !(a / PAGE..(a + len) / PAGE).any(|v| self.pages.contains_key(&v)) {
+            if self.is_free(a, len) {
                 return a;
             }
         }
@@ -100,7 +136,11 @@ fn page_ptr(vpn: u64) -> *mut u8 {
         if e.0 == vpn {
             return e.1 as *mut u8;
         }
-        match (*CUR).pages.get_mut(&vpn) {
+        let mm = &mut *CUR;
+        if !mm.pages.contains_key(&vpn) && mm.in_vma(vpn * PAGE) {
+            mm.pages.insert(vpn, Box::new([0; PAGE as usize])); // demand paging
+        }
+        match mm.pages.get_mut(&vpn) {
             Some(p) => {
                 *e = (vpn, p.as_mut_ptr() as usize);
                 p.as_mut_ptr()
@@ -227,4 +267,53 @@ pub fn now_ms() -> f64 {
 }
 pub fn now_ns() -> u64 {
     (now_ms() * 1e6) as u64
+}
+
+/// A handle threads share (address space, fd table, signal handlers). The
+/// kernel is single-threaded, so only the running thread ever touches it.
+pub struct Shared<T>(std::rc::Rc<std::cell::UnsafeCell<T>>);
+impl<T> Shared<T> {
+    pub fn new(v: T) -> Self {
+        Shared(std::rc::Rc::new(std::cell::UnsafeCell::new(v)))
+    }
+    /// Identity, for keys like futex addresses.
+    pub fn id(&self) -> usize {
+        std::rc::Rc::as_ptr(&self.0) as usize
+    }
+}
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        Shared(self.0.clone())
+    }
+}
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.0.get() }
+    }
+}
+impl<T> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.0.get() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lazy_regions() {
+        let mut mm = Mm::default();
+        mm.reserve(0x10000, 0x4000);
+        assert!(mm.mapped(0x11000, 8) && !mm.is_free(0x12000, 0x1000) && mm.is_free(0x14000, 0x1000));
+        set_current(&mut mm);
+        st(0x11008, 42u64);
+        assert_eq!(ld::<u64>(0x11008), 42);
+        assert_eq!(mm.pages_len(), 1);
+        mm.unmap(0x11000, 0x1000);
+        assert!(mm.is_free(0x11000, 0x1000) && mm.mapped(0x10000, 1) && mm.mapped(0x12000, 1));
+        set_current(&mut mm);
+        let _ = ld::<u64>(0x11008);
+        assert!(take_fault().is_some());
+    }
 }

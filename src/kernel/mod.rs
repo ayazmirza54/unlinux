@@ -10,7 +10,7 @@ pub mod tty;
 
 use crate::cpu::Cpu;
 use fs::{Fs, Ino, Kind};
-use mmu::{page_up, Mm};
+use mmu::{page_up, Mm, Shared};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
@@ -54,6 +54,9 @@ pub enum FKind {
     Dev(u32),
     /// Terminal n: one per tab in the page (0 is the console).
     Tty(usize),
+    EventFd(Rc<RefCell<u64>>),
+    /// epoll: fd -> (events, data).
+    Epoll(Rc<RefCell<BTreeMap<i32, (u32, u64)>>>),
 }
 
 /// An open file description, shared by dup'd and inherited fds.
@@ -78,17 +81,20 @@ pub struct Fd {
     pub cloexec: bool,
 }
 
+/// A thread. Threads of one process share `mm`, `fds` and `sig`; `tgid` is the
+/// process id (the first thread's pid).
 pub struct Proc {
     pub pid: i32,
+    pub tgid: i32,
     pub ppid: i32,
     pub pgid: i32,
     pub sid: i32,
     pub cpu: Cpu,
-    pub mm: Mm,
-    pub fds: Vec<Option<Fd>>,
+    pub mm: Shared<Mm>,
+    pub fds: Shared<Vec<Option<Fd>>>,
     pub cwd: Ino,
     pub umask: u32,
-    pub sig: [SigAct; 65],
+    pub sig: Shared<[SigAct; 65]>,
     pub mask: u64,
     pub suspend_saved: Option<u64>,
     /// Some(wait status) once exited.
@@ -101,6 +107,34 @@ pub struct Proc {
     pub blocked: bool,
     /// argv of the current image, for process listings.
     pub cmdline: Vec<u8>,
+    /// Path of the current image (/proc/self/exe).
+    pub exe: Vec<u8>,
+    /// CLONE_CHILD_CLEARTID: zeroed and futex-woken when the thread exits.
+    pub clear_tid: u64,
+    /// Waiting in FUTEX_WAIT on (address space, address); `woken` once a FUTEX_WAKE picked it.
+    pub futex: Option<(usize, u64)>,
+    pub woken: bool,
+}
+
+impl Proc {
+    pub fn new(pid: i32, tty: Option<usize>, cwd: Ino) -> Proc {
+        Proc {
+            pid, tgid: pid, ppid: 0, pgid: pid, sid: pid,
+            cpu: Cpu::default(), mm: Shared::new(Mm::default()), fds: Shared::new(Vec::new()),
+            cwd, umask: 0o022, sig: Shared::new([SigAct::default(); 65]), mask: 0, suspend_saved: None,
+            zombie: None, deadline: None, tty, blocked: false, cmdline: Vec::new(), exe: Vec::new(),
+            clear_tid: 0, futex: None, woken: false,
+        }
+    }
+}
+
+/// A POSIX timer (timer_create): sends `sig` to thread `tid` at `at`, then every `interval` ms.
+pub struct Timer {
+    pub id: i32,
+    pub tid: i32,
+    pub sig: u32,
+    pub at: Option<f64>,
+    pub interval: f64,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -119,6 +153,8 @@ pub struct Kernel {
     pub next_pid: i32,
     pub halted: Option<i32>,
     pub rng: u64,
+    pub timers: Vec<Timer>,
+    pub next_timer: i32,
 }
 
 static mut K: Option<Kernel> = None;
@@ -289,8 +325,17 @@ impl Kernel {
         mm.brk_start = img.end;
         mm.brk = img.end;
         mm.mmap_next = MMAP_TOP;
+        // the new image is single-threaded: other threads of the process end here
+        let others: Vec<i32> = self.procs.values().filter(|t| t.tgid == p.tgid && t.pid != p.pid).map(|t| t.pid).collect();
+        for t in others {
+            self.procs.remove(&t);
+        }
         p.cmdline = argv.join(&b' ');
-        p.mm = mm;
+        p.exe = path;
+        p.mm = Shared::new(mm);
+        p.fds = Shared::new((*p.fds).clone());
+        p.sig = Shared::new(*p.sig);
+        p.clear_tid = 0;
         mmu::set_current(&mut p.mm);
         p.cpu = Cpu::default();
         p.cpu.x[31] = sp;
@@ -316,7 +361,7 @@ impl Kernel {
 
     /// Signals a process group; `cur` is the running process (not in `procs`).
     pub fn signal_group(&mut self, pgid: i32, sig: u32, cur: Option<&Proc>) {
-        let mut pids: Vec<i32> = self.procs.values().filter(|p| p.pgid == pgid && p.zombie.is_none()).map(|p| p.pid).collect();
+        let mut pids: Vec<i32> = self.procs.values().filter(|p| p.pgid == pgid && p.pid == p.tgid && p.zombie.is_none()).map(|p| p.pid).collect();
         if let Some(c) = cur.filter(|c| c.pgid == pgid) {
             pids.push(c.pid);
         }
@@ -340,8 +385,61 @@ impl Kernel {
         if restart { None } else { Some(-EINTR) }
     }
 
+    /// Ends the whole process `p` belongs to; the first thread keeps the status.
     pub fn exit(&mut self, p: &mut Proc, wstatus: i32) {
+        let others: Vec<i32> = self.procs.values().filter(|t| t.tgid == p.tgid && t.pid != p.pid).map(|t| t.pid).collect();
+        for t in others {
+            let mut q = self.procs.remove(&t).unwrap();
+            if q.pid == q.tgid {
+                q.zombie = Some(wstatus);
+                self.retire(q);
+            }
+        }
         p.zombie = Some(wstatus);
+    }
+
+    /// Ends one thread: CLONE_CHILD_CLEARTID, then gone. The last thread ends the process.
+    pub fn exit_thread(&mut self, p: &mut Proc, wstatus: i32) {
+        if p.clear_tid != 0 {
+            mmu::st(p.clear_tid, 0u32);
+            self.futex_wake(p.mm.id(), p.clear_tid, 1);
+        }
+        let alone = !self.procs.values().any(|t| t.tgid == p.tgid && t.zombie.is_none());
+        if alone || p.pid == p.tgid {
+            // shortcut: the first thread exiting ends the process even if others run
+            self.exit(p, wstatus);
+        } else {
+            p.zombie = Some(wstatus);
+        }
+    }
+
+    pub fn futex_wake(&mut self, mm: usize, addr: u64, n: usize) -> usize {
+        let mut woke = 0;
+        for t in self.procs.values_mut() {
+            if woke >= n {
+                break;
+            }
+            if t.futex == Some((mm, addr)) && !t.woken {
+                t.woken = true;
+                woke += 1;
+            }
+        }
+        woke
+    }
+
+    /// Sends due POSIX timer signals.
+    fn fire_timers(&mut self) {
+        let now = mmu::now_ms();
+        let mut due = Vec::new();
+        for t in self.timers.iter_mut() {
+            if let Some(at) = t.at.filter(|&at| now >= at) {
+                due.push((t.tid, t.sig));
+                t.at = if t.interval > 0.0 { Some(at.max(now - t.interval) + t.interval) } else { None };
+            }
+        }
+        for (tid, sig) in due {
+            self.signal(tid, sig);
+        }
     }
 
     /// Runs default actions or enters handlers for pending signals.
@@ -421,8 +519,9 @@ impl Kernel {
 
     /// After a process exits: release its resources and tell its parent.
     fn reap_resources(&mut self, p: &mut Proc) {
-        p.fds.clear();
-        p.mm = Mm::default();
+        p.fds = Shared::new(Vec::new());
+        p.mm = Shared::new(Mm::default());
+        self.timers.retain(|t| t.tid != p.pid);
         self.pending.remove(&p.pid);
         for c in self.procs.values_mut() {
             if c.ppid == p.pid {
@@ -442,11 +541,26 @@ impl Kernel {
         p.cpu = Cpu::default();
     }
 
+    /// Puts an exited thread away: other threads vanish; a process is kept as a
+    /// zombie for wait4 unless nobody will reap it.
+    fn retire(&mut self, mut p: Proc) {
+        self.pending.remove(&p.pid);
+        if p.pid != p.tgid {
+            return;
+        }
+        self.reap_resources(&mut p);
+        let auto = p.pid != 1 && (p.ppid == 0 || self.procs.get(&p.ppid).is_some_and(|pp| pp.sig[17].handler == 1));
+        if !auto {
+            self.procs.insert(p.pid, p);
+        }
+    }
+
     /// Runs processes round-robin for roughly `budget` instructions.
     pub fn run(&mut self, budget: u64) -> Status {
         if let Some(c) = self.halted {
             return Status::Halted(c);
         }
+        self.fire_timers();
         let mut spent = 0u64;
         let mut progress = false;
         while spent < budget {
@@ -463,12 +577,13 @@ impl Kernel {
                     match p.cpu.step() {
                         Ok(false) => {}
                         Ok(true) => {
-                            if syscalls::syscall(self, &mut p) {
+                            let outcome = syscalls::syscall(self, &mut p);
+                            if outcome == syscalls::Outcome::Block {
                                 p.cpu.pc -= 4; // blocked: re-run the svc when retried
                                 blocked = true;
                             }
                             self.deliver(&mut p);
-                            if blocked {
+                            if outcome != syscalls::Outcome::Done {
                                 break;
                             }
                         }
@@ -489,11 +604,9 @@ impl Kernel {
                 if !blocked || n > 1 {
                     ran_any = true;
                 }
-                let gone = p.zombie.is_some() && {
-                    self.reap_resources(&mut p);
-                    p.ppid == 0 && p.pid != 1 || self.procs.get(&p.ppid).is_some_and(|pp| pp.sig[17].handler == 1) && p.pid != 1
-                };
-                if !gone {
+                if p.zombie.is_some() {
+                    self.retire(p);
+                } else {
                     self.procs.insert(pid, p);
                 }
                 if let Some(c) = self.halted {
@@ -510,7 +623,7 @@ impl Kernel {
 
     /// The earliest sleep/poll deadline, for the host's idle timer.
     pub fn next_deadline(&self) -> Option<f64> {
-        self.procs.values().filter_map(|p| p.deadline).reduce(f64::min)
+        self.procs.values().filter_map(|p| p.deadline).chain(self.timers.iter().filter_map(|t| t.at)).reduce(f64::min)
     }
 }
 
@@ -523,14 +636,8 @@ impl Kernel {
     fn start_session(&mut self, pid: i32, tty: usize, cmd: Option<&[u8]>) -> Result<(), String> {
         let file = Rc::new(RefCell::new(File { kind: FKind::Tty(tty), flags: 2 }));
         let fd = || Some(Fd { file: file.clone(), cloexec: false });
-        let mut p = Proc {
-            pid, ppid: 0, pgid: pid, sid: pid,
-            cpu: Cpu::default(), mm: Mm::default(),
-            fds: vec![fd(), fd(), fd()],
-            cwd: self.fs.resolve(fs::ROOT, b"/root", true).unwrap_or(fs::ROOT), umask: 0o022,
-            sig: [SigAct::default(); 65], mask: 0, suspend_saved: None,
-            zombie: None, deadline: None, tty: Some(tty), blocked: false, cmdline: Vec::new(),
-        };
+        let mut p = Proc::new(pid, Some(tty), self.fs.resolve(fs::ROOT, b"/root", true).unwrap_or(fs::ROOT));
+        *p.fds = vec![fd(), fd(), fd()];
         let argv = match cmd {
             None => vec![b"-sh".to_vec()],
             Some(c) => vec![b"-sh".to_vec(), b"-c".to_vec(), c.to_vec()],
@@ -555,7 +662,7 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
         fs.add(d, b"zz-unlinux-prompt.sh", Kind::File(prompt.to_vec()), fs::S_IFREG | 0o644, 0);
     }
     let seed = mmu::now_ms().to_bits() | 1;
-    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed };
+    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed, timers: Vec::new(), next_timer: 1 };
     kern.start_session(1, 0, None)?;
     unsafe { *std::ptr::addr_of_mut!(K) = Some(kern) };
     Ok(())
@@ -583,7 +690,7 @@ pub fn tty_alive(n: usize) -> bool {
 /// Closing a tab: SIGHUP to every process on that terminal.
 pub fn hangup(n: usize) {
     let kern = k();
-    let pids: Vec<i32> = kern.procs.values().filter(|p| p.tty == Some(n) && p.zombie.is_none()).map(|p| p.pid).collect();
+    let pids: Vec<i32> = kern.procs.values().filter(|p| p.tty == Some(n) && p.pid == p.tgid && p.zombie.is_none()).map(|p| p.pid).collect();
     for pid in pids {
         kern.signal(pid, 1);
         kern.signal(pid, 18); // SIGCONT
@@ -599,11 +706,12 @@ pub fn add_tar(tar: &[u8]) {
 pub fn ps() -> String {
     let kern = k();
     let mut out = String::from("[");
-    for (i, p) in kern.procs.values().enumerate() {
+    for (i, p) in kern.procs.values().filter(|p| p.pid == p.tgid).enumerate() {
+        let threads = kern.procs.values().filter(|t| t.tgid == p.pid && t.zombie.is_none()).count();
         let cmd = String::from_utf8_lossy(&p.cmdline).replace('\\', "\\\\").replace('"', "\\\"");
         let state = if p.zombie.is_some() { "Z" } else if p.blocked { "S" } else { "R" };
         let tty = p.tty.map_or("null".to_string(), |t| t.to_string());
-        out += &format!("{}{{\"pid\":{},\"ppid\":{},\"tty\":{},\"state\":\"{}\",\"kb\":{},\"cmd\":\"{}\"}}", if i > 0 { "," } else { "" }, p.pid, p.ppid, tty, state, p.mm.pages_len() * 4, cmd);
+        out += &format!("{}{{\"pid\":{},\"ppid\":{},\"tty\":{},\"state\":\"{}\",\"kb\":{},\"threads\":{},\"cmd\":\"{}\"}}", if i > 0 { "," } else { "" }, p.pid, p.ppid, tty, state, p.mm.pages_len() * 4, threads, cmd);
     }
     out + "]"
 }

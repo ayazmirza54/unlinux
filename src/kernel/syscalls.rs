@@ -3,6 +3,7 @@
 use super::fs::{self, Ino, Kind, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::mmu::{self, copy_in, copy_out, ld, page_up, read_cstr, st};
 use super::*;
+use mmu::Shared;
 
 const EPERM: i64 = 1;
 const ESRCH: i64 = 3;
@@ -39,6 +40,15 @@ enum R {
     Ret(i64),
     Block,
     NoRet,
+    /// sched_yield: return 0 and let other threads run.
+    Yield,
+}
+
+#[derive(PartialEq)]
+pub enum Outcome {
+    Done,
+    Block,
+    Yield,
 }
 use R::*;
 
@@ -119,6 +129,7 @@ fn file_stat(k: &Kernel, f: &File) -> [u8; 128] {
         FKind::File { ino, .. } | FKind::Dir { ino, .. } => stat_bytes(k, Some(*ino), 0, 0),
         FKind::PipeR(_) | FKind::PipeW(_) => stat_bytes(k, None, 0o010600, 0),
         FKind::Tty(n) => stat_bytes(k, None, S_IFCHR | 0o620, 0x8800 + *n as u64),
+        FKind::EventFd(_) | FKind::Epoll(_) => stat_bytes(k, None, 0o600, 0),
         FKind::Dev(_) => stat_bytes(k, None, S_IFCHR | 0o666, 0x103),
     }
 }
@@ -154,7 +165,18 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
         FKind::Dev(1) => Ok(Some(Vec::new())),
         FKind::Dev(2) => Ok(Some(vec![0; n])),
         FKind::Dev(4) => Ok(Some((0..n).map(|_| k.random() as u8).collect())),
-        FKind::Dev(_) => Ok(Some(Vec::new())),
+        FKind::Dev(_) | FKind::Epoll(_) => Ok(Some(Vec::new())),
+        FKind::EventFd(c) => {
+            if n < 8 {
+                return Err(-EINVAL);
+            }
+            let mut c = c.borrow_mut();
+            if *c == 0 {
+                return if nonblock { Err(-EAGAIN) } else { Ok(None) };
+            }
+            let v = std::mem::take(&mut *c);
+            Ok(Some(v.to_le_bytes().to_vec()))
+        }
         FKind::Tty(t) => match k.ttys[*t].read(n) {
             Some(v) => Ok(Some(v)),
             None if nonblock => Err(-EAGAIN),
@@ -200,6 +222,13 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
             Ok(data.len())
         }
         FKind::Dev(_) => Ok(data.len()),
+        FKind::EventFd(c) => {
+            if data.len() < 8 {
+                return Err(-EINVAL);
+            }
+            *c.borrow_mut() += u64::from_le_bytes(data[..8].try_into().unwrap());
+            Ok(8)
+        }
         _ => Err(-EBADF),
     }
 }
@@ -211,6 +240,7 @@ fn readable(k: &Kernel, f: &File) -> bool {
             !pp.buf.is_empty() || pp.writers == 0
         }
         FKind::Tty(t) => k.ttys[*t].readable(),
+        FKind::EventFd(c) => *c.borrow() > 0,
         _ => true,
     }
 }
@@ -262,43 +292,237 @@ fn unlink(k: &mut Kernel, dir: Ino, name: &[u8], rmdir: bool) -> i64 {
 }
 
 fn fork(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> i64 {
-    if a[0] & 0x10000 != 0 {
-        return -ENOSYS; // shortcut: CLONE_THREAD; threads need a shared-mm scheduler
+    let flags = a[0];
+    let thread = flags & 0x10000 != 0; // CLONE_THREAD
+    if thread && flags & 0x100 == 0 {
+        return -EINVAL; // threads must share the address space (CLONE_VM)
     }
     let pid = k.next_pid;
     k.next_pid += 1;
     let mut cpu = p.cpu.clone();
     cpu.x[0] = 0;
+    cpu.excl = None;
     if a[1] != 0 {
         cpu.x[31] = a[1];
     }
-    if a[0] & 0x80000 != 0 {
+    if flags & 0x80000 != 0 {
         cpu.tpidr = a[3]; // CLONE_SETTLS
     }
-    let child = Proc {
-        pid, ppid: p.pid, pgid: p.pgid, sid: p.sid,
-        cpu, mm: p.mm.clone(), fds: p.fds.clone(), cwd: p.cwd, umask: p.umask,
-        sig: p.sig, mask: p.mask, suspend_saved: None, zombie: None, deadline: None,
-        tty: p.tty, blocked: false, cmdline: p.cmdline.clone(),
-    };
-    k.procs.insert(pid, child);
-    if a[0] & 0x0100_0000 != 0 {
-        // CLONE_CHILD_SETTID: written in the child's copy
-        let c = k.procs.get_mut(&pid).unwrap();
-        mmu::set_current(&mut c.mm);
+    let mut child = Proc::new(pid, p.tty, p.cwd);
+    child.cpu = cpu;
+    child.pgid = p.pgid;
+    child.sid = p.sid;
+    child.umask = p.umask;
+    child.mask = p.mask;
+    child.cmdline = p.cmdline.clone();
+    child.exe = p.exe.clone();
+    if thread {
+        child.tgid = p.tgid;
+        child.ppid = p.ppid;
+        child.mm = p.mm.clone();
+        child.fds = p.fds.clone();
+        child.sig = p.sig.clone();
+    } else {
+        // fork, and vfork/posix_spawn (CLONE_VM without a thread): a copy
+        child.ppid = p.tgid;
+        child.mm = Shared::new((*p.mm).clone());
+        child.fds = Shared::new((*p.fds).clone());
+        child.sig = Shared::new(*p.sig);
+    }
+    if flags & 0x0020_0000 != 0 {
+        child.clear_tid = a[4]; // CLONE_CHILD_CLEARTID
+    }
+    if flags & 0x0100_0000 != 0 {
+        // CLONE_CHILD_SETTID: written in the child's address space
+        mmu::set_current(&mut child.mm);
         st(a[4], pid);
         mmu::set_current(&mut p.mm);
     }
-    if a[0] & 0x0010_0000 != 0 {
+    if flags & 0x0010_0000 != 0 {
         st(a[2], pid); // CLONE_PARENT_SETTID
     }
+    k.procs.insert(pid, child);
     pid as i64
+}
+
+const ETIMEDOUT: i64 = 110;
+
+fn futex(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> R {
+    let key = (p.mm.id(), a[0]);
+    match a[1] & 0x7f {
+        0 | 9 => {
+            // FUTEX_WAIT, FUTEX_WAIT_BITSET (absolute timeout)
+            if p.futex == Some(key) {
+                if p.woken {
+                    p.futex = None;
+                    p.woken = false;
+                    p.deadline = None;
+                    return Ret(0);
+                }
+                if p.deadline.is_some_and(|d| mmu::now_ms() >= d) {
+                    p.futex = None;
+                    p.deadline = None;
+                    return Ret(-ETIMEDOUT);
+                }
+                if let Some(e) = k.interrupted(p) {
+                    p.futex = None;
+                    p.deadline = None;
+                    return Ret(e);
+                }
+                return Block;
+            }
+            if ld::<u32>(a[0]) != a[2] as u32 {
+                return Ret(-EAGAIN);
+            }
+            p.futex = Some(key);
+            p.woken = false;
+            p.deadline = (a[3] != 0).then(|| if a[1] & 0x7f == 9 { ts_ms(a[3]) } else { mmu::now_ms() + ts_ms(a[3]) });
+            Block
+        }
+        1 | 10 => Ret(k.futex_wake(key.0, a[0], a[2] as usize) as i64), // FUTEX_WAKE, FUTEX_WAKE_BITSET
+        3 | 4 => {
+            // FUTEX_REQUEUE, FUTEX_CMP_REQUEUE: wake val, move up to val2 waiters to uaddr2
+            if a[1] & 0x7f == 4 && ld::<u32>(a[0]) != a[5] as u32 {
+                return Ret(-EAGAIN);
+            }
+            let woke = k.futex_wake(key.0, a[0], a[2] as usize);
+            let mut moved = 0;
+            for t in k.procs.values_mut() {
+                if moved >= a[3] as usize {
+                    break;
+                }
+                if t.futex == Some(key) && !t.woken {
+                    t.futex = Some((key.0, a[4]));
+                    moved += 1;
+                }
+            }
+            Ret((woke + moved) as i64)
+        }
+        _ => Ret(-ENOSYS),
+    }
+}
+
+/// epoll_pwait: level-triggered readiness of the registered fds.
+fn epoll_wait(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> R {
+    let Ok(f) = get(p, a[0]) else { return Ret(-EBADF) };
+    let FKind::Epoll(set) = &f.borrow().kind else { return Ret(-EINVAL) };
+    let max = (a[2] as i32).clamp(1, 1024) as usize;
+    let mut out = Vec::new();
+    for (&fd, &(events, data)) in set.borrow().iter() {
+        if out.len() >= max {
+            break;
+        }
+        let Ok(t) = get(p, fd as u64) else { continue };
+        let t = t.borrow();
+        let mut rev = 0u32;
+        if events & 1 != 0 && readable(k, &t) {
+            rev |= 1;
+        }
+        if events & 4 != 0 {
+            rev |= 4;
+        }
+        if let FKind::PipeR(pp) = &t.kind {
+            if pp.borrow().writers == 0 {
+                rev |= 0x10; // EPOLLHUP
+            }
+        }
+        if rev != 0 {
+            out.push((rev, data));
+        }
+    }
+    if !out.is_empty() {
+        p.deadline = None;
+        for (i, (ev, data)) in out.iter().enumerate() {
+            st(a[1] + 16 * i as u64, *ev as u64);
+            st(a[1] + 16 * i as u64 + 8, *data);
+        }
+        return Ret(out.len() as i64);
+    }
+    match a[3] as i32 {
+        0 => Ret(0),
+        t if t > 0 => {
+            let now = mmu::now_ms();
+            sleep_until(k, p, now + t as f64)
+        }
+        _ => match k.interrupted(p) {
+            Some(e) => Ret(e),
+            None => Block,
+        },
+    }
+}
+
+/// rt_sigtimedwait: take a pending signal from `set`, or wait for one.
+fn sigtimedwait(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> R {
+    let set = ld::<u64>(a[0]);
+    let pend = k.pending.get(&p.pid).copied().unwrap_or(0) & set;
+    if pend != 0 {
+        let sig = pend.trailing_zeros() + 1;
+        *k.pending.get_mut(&p.pid).unwrap() &= !(1 << (sig - 1));
+        p.deadline = None;
+        if a[1] != 0 {
+            let mut info = [0u8; 128];
+            info[..4].copy_from_slice(&sig.to_le_bytes());
+            copy_out(a[1], &info);
+        }
+        return Ret(sig as i64);
+    }
+    if a[2] != 0 {
+        let now = mmu::now_ms();
+        return match sleep_until(k, p, now + ts_ms(a[2])) {
+            Ret(0) => Ret(-EAGAIN),
+            r => r,
+        };
+    }
+    match k.interrupted(p) {
+        Some(e) => Ret(e),
+        None => Block,
+    }
+}
+
+/// timer_create / timer_settime / timer_gettime / timer_delete.
+fn timer(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> i64 {
+    match nr {
+        107 => {
+            let (sig, notify, tid) = if a[1] == 0 { (14, 0, p.tgid) } else { (ld::<i32>(a[1] + 8) as u32, ld::<i32>(a[1] + 12), ld::<i32>(a[1] + 16)) };
+            let target = match notify {
+                0 | 1 => p.tgid,      // SIGEV_SIGNAL, SIGEV_NONE
+                4 => tid,             // SIGEV_THREAD_ID
+                _ => return -EINVAL,
+            };
+            let id = k.next_timer;
+            k.next_timer += 1;
+            k.timers.push(Timer { id, tid: target, sig: if notify == 1 { 0 } else { sig }, at: None, interval: 0.0 });
+            st(a[2], id);
+            0
+        }
+        108 | 110 => {
+            let Some(t) = k.timers.iter_mut().find(|t| t.id == a[0] as i32) else { return -EINVAL };
+            let now = mmu::now_ms();
+            let old = if nr == 108 { a[1] } else { a[3] };
+            if old != 0 {
+                put_ts(old, t.interval);
+                put_ts(old + 16, t.at.map_or(0.0, |at| (at - now).max(0.0)));
+            }
+            if nr == 110 {
+                t.interval = ts_ms(a[2]);
+                let v = ts_ms(a[2] + 16);
+                t.at = if v == 0.0 { None } else if a[1] & 1 != 0 { Some(v) } else { Some(now + v) };
+            }
+            0
+        }
+        109 => 0,
+        _ => {
+            k.timers.retain(|t| t.id != a[0] as i32);
+            0
+        }
+    }
 }
 
 fn wait4(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> R {
     let want = a[0] as i32;
     let matches = |c: &Proc| {
-        c.ppid == p.pid
+        c.ppid == p.tgid
+            && c.pid == c.tgid
             && match want {
                 -1 => true,
                 0 => c.pgid == p.pgid,
@@ -547,17 +771,21 @@ fn tty_ioctl(k: &mut Kernel, p: &mut Proc, n: usize, req: u64, arg: u64) -> i64 
     0
 }
 
-/// Handles the SVC just executed. Returns true if the process must block.
-pub fn syscall(k: &mut Kernel, p: &mut Proc) -> bool {
+/// Handles the SVC just executed.
+pub fn syscall(k: &mut Kernel, p: &mut Proc) -> Outcome {
     let a: [u64; 6] = p.cpu.x[..6].try_into().unwrap();
     let r = dispatch(k, p, p.cpu.x[8], a);
     match r {
         Ret(v) => {
             p.cpu.x[0] = v as u64;
-            false
+            Outcome::Done
         }
-        Block => true,
-        NoRet => false,
+        Block => Outcome::Block,
+        NoRet => Outcome::Done,
+        Yield => {
+            p.cpu.x[0] = 0;
+            Outcome::Yield
+        }
     }
 }
 
@@ -905,8 +1133,14 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         72 => return select(k, p, a),
         73 => return poll(k, p, a),
         78 => {
+            let path = read_cstr(a[1]);
+            if path == b"/proc/self/exe" {
+                let n = p.exe.len().min(a[3] as usize);
+                copy_out(a[2], &p.exe[..n]);
+                return Ret(n as i64);
+            }
             let base = tryr!(dir_base(p, a[0]));
-            let ino = tryr!(k.fs.resolve(base, &read_cstr(a[1]), false).map_err(|e| -e));
+            let ino = tryr!(k.fs.resolve(base, &path, false).map_err(|e| -e));
             match &k.fs.nodes[ino].kind {
                 Kind::Link(t) => {
                     let n = t.len().min(a[3] as usize);
@@ -936,13 +1170,59 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         }
         81..=83 => 0, // sync, fsync, fdatasync
         88 => 0,      // utimensat
-        93 | 94 => {
+        93 => {
+            k.exit_thread(p, 0x10000 | (a[0] as i32 & 0xff));
+            return NoRet;
+        }
+        94 => {
             k.exit(p, 0x10000 | (a[0] as i32 & 0xff));
             return NoRet;
         }
-        96 => p.pid as i64, // set_tid_address
-        98 => 0,            // futex: single-threaded processes never contend
-        99 => 0,            // set_robust_list
+        96 => {
+            p.clear_tid = a[0];
+            p.pid as i64
+        }
+        98 => return futex(k, p, a),
+        99 => 0, // set_robust_list
+        19 => {
+            // eventfd2
+            let file = new_file(FKind::EventFd(Rc::new(RefCell::new(a[0]))), 2 | (a[1] & O_NONBLOCK));
+            alloc_fd(p, file, a[1] & O_CLOEXEC != 0, 0)
+        }
+        20 => {
+            let file = new_file(FKind::Epoll(Default::default()), 2);
+            alloc_fd(p, file, a[0] & O_CLOEXEC != 0, 0)
+        }
+        21 => {
+            let f = tryr!(get(p, a[0]));
+            let FKind::Epoll(set) = &f.borrow().kind else { return Ret(-EINVAL) };
+            let fd = a[2] as i32;
+            if get(p, fd as u64).is_err() {
+                return Ret(-EBADF);
+            }
+            let mut set = set.borrow_mut();
+            match a[1] {
+                1 if set.contains_key(&fd) => -EEXIST,
+                1 | 3 => {
+                    set.insert(fd, (ld::<u32>(a[3]), ld::<u64>(a[3] + 8)));
+                    0
+                }
+                2 => {
+                    set.remove(&fd);
+                    0
+                }
+                _ => -EINVAL,
+            }
+        }
+        22 => return epoll_wait(k, p, a),
+        90 => {
+            if a[1] != 0 {
+                copy_out(a[1], &[0u8; 24]); // capget: no capabilities to report
+            }
+            0
+        }
+        107..=111 => timer(k, p, nr, a),
+        137 => return sigtimedwait(k, p, a),
         101 | 115 => {
             let (req, abs) = if nr == 101 { (a[0], false) } else { (a[2], a[1] & 1 != 0) };
             let ms = ts_ms(req);
@@ -955,7 +1235,8 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             }
             0
         }
-        122 | 124 => 0,
+        122 => 0,
+        124 => return Yield,
         123 => {
             copy_out(a[2], &[1u8, 0, 0, 0, 0, 0, 0, 0]);
             8
@@ -1124,7 +1405,8 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             st(a[0] + 8, ((ms % 1000.0) * 1000.0) as i64);
             0
         }
-        172 | 178 => p.pid as i64,
+        172 => p.tgid as i64,
+        178 => p.pid as i64,
         173 => p.ppid as i64,
         174..=177 => 0,
         179 => {
@@ -1144,7 +1426,7 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             if want >= mm.brk_start && want < mm.brk_start + (1 << 30) {
                 let (old_end, new_end) = (page_up(mm.brk), page_up(want));
                 if new_end > old_end {
-                    mm.map(old_end, new_end - old_end);
+                    mm.reserve(old_end, new_end - old_end);
                 } else if new_end < old_end {
                     mm.unmap(new_end, old_end - new_end);
                 }
@@ -1166,7 +1448,7 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             } else {
                 let new = p.mm.find_free(nlen);
                 p.mm.relocate(old, new, olen);
-                p.mm.map(new, nlen);
+                p.mm.reserve(new, nlen);
                 new as i64
             }
         }
@@ -1200,7 +1482,7 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             let addr = if fixed {
                 p.mm.unmap(a[0], len);
                 a[0]
-            } else if a[0] != 0 && a[0] % mmu::PAGE == 0 && is_free(&p.mm, a[0], len) {
+            } else if a[0] != 0 && a[0] % mmu::PAGE == 0 && p.mm.is_free(a[0], len) {
                 a[0]
             } else {
                 p.mm.find_free(len)
@@ -1217,13 +1499,19 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
                 copy_out(addr, &data[s..e]);
                 mmu::zero(addr + (e - s) as u64, len as usize - (e - s));
             } else {
-                p.mm.map(addr, len);
+                p.mm.reserve(addr, len); // pages appear on first touch
                 mmu::set_current(&mut p.mm);
-                mmu::zero(addr, len as usize);
             }
             addr as i64
         }
-        226 | 227 | 228 | 229 | 232 | 233 | 283 => 0, // mprotect, msync, mlock, munlock, mincore, madvise, membarrier
+        233 => {
+            if matches!(a[2], 4 | 8) {
+                p.mm.discard(a[0], page_up(a[1])); // MADV_DONTNEED / MADV_FREE: back to zeros
+                mmu::set_current(&mut p.mm);
+            }
+            0
+        }
+        226 | 227 | 228 | 229 | 232 | 283 => 0, // mprotect, msync, mlock, munlock, mincore, membarrier
         260 => return wait4(k, p, a),
         278 => {
             let v: Vec<u8> = (0..a[1]).map(|_| k.random() as u8).collect();
@@ -1239,9 +1527,6 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
     })
 }
 
-fn is_free(mm: &Mm, a: u64, len: u64) -> bool {
-    (0..len / mmu::PAGE).all(|k| !mm.mapped(a + k * mmu::PAGE, 1))
-}
 
 impl File {
     pub fn kind_ino(&self) -> Option<Ino> {

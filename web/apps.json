@@ -2,6 +2,8 @@
   {"id": "python", "name": "Python", "category": "Runtimes", "packages": ["python3", "python3-pycache-pyc0"], "run": "python3", "about": "Python 3.12 interpreter"},
   {"id": "lua", "name": "Lua", "category": "Runtimes", "packages": ["lua5.4"], "run": "lua5.4", "about": "Lua 5.4"},
   {"id": "perl", "name": "Perl", "category": "Runtimes", "packages": ["perl"], "run": "perl -de0", "about": "Perl 5 debugger REPL"},
+  {"id": "node", "name": "Node.js", "category": "Runtimes", "packages": ["nodejs"], "run": "node", "about": "Node.js 22 with V8"},
+  {"id": "ruby", "name": "Ruby", "category": "Runtimes", "packages": ["ruby"], "run": "irb", "about": "Ruby 3.4 and irb"},
   {"id": "quickjs", "name": "QuickJS", "category": "Runtimes", "packages": ["quickjs"], "run": "qjs", "about": "Small JavaScript engine"},
   {"id": "tcc", "name": "TCC", "category": "Runtimes", "packages": ["tcc", "tcc-libs", "tcc-libs-static", "musl-dev"], "run": "cd /root && printf '#include <stdio.h>\\n\\nint main(void) {\\n    puts(\"hello from C on aarch64\");\\n    return 0;\\n}\\n' > hello.c && cat hello.c && tcc -o hello hello.c && ./hello; exec sh", "about": "Tiny C compiler: tcc -o prog prog.c"},
   {"id": "git", "name": "Git", "category": "Tools", "packages": ["git"], "run": "cd /root && git init -q demo 2>/dev/null; cd demo && git status; exec sh", "about": "Version control (local repos)"},
