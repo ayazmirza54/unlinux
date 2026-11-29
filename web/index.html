@@ -8,6 +8,20 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <meta name="description" content="Alpine Linux for aarch64, running in your browser: a Rust CPU emulator and simulated kernel compiled to WebAssembly, with apps to install.">
 <meta name="theme-color" content="#0f1a1f">
+<meta name="author" content="ayazmirza54">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="unlinux">
+<meta property="og:title" content="unlinux: Linux in your browser">
+<meta property="og:description" content="Alpine aarch64 on a Rust CPU emulator and simulated kernel, compiled to WebAssembly. Node, Python, Ruby, Git and Vim, with no server.">
+<meta property="og:url" content="https://unlinux.vercel.app/">
+<meta property="og:image" content="https://unlinux.vercel.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The unlinux wordmark by ayazmirza54 in a terminal window over a lake and forest: Linux in your browser.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="unlinux: Linux in your browser">
+<meta name="twitter:description" content="Alpine aarch64 on a Rust CPU emulator and simulated kernel, compiled to WebAssembly.">
+<meta name="twitter:image" content="https://unlinux.vercel.app/og.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
 <style>
@@ -501,20 +515,27 @@ async function gunzip(blob) {
     ? new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
     : new Uint8Array(await blob.arrayBuffer());
 }
-// An original pixel mascot (a little aarch64 chip), drawn with half blocks.
-const MASCOT = ["..p.p.p.p..", ".ccccccccc.", "pccccccccep", ".cdcccccdc.", "pcdcccccdcp", ".ccrcccrcc.", "pcccmmmcccp", ".ccccccccc.", "..p.p.p.p..", "..........."];
-const PIX = { p: "150;160;168", c: "242;166;90", e: "255;214;160", d: "40;34;30", r: "236;120;110", m: "120;60;40" };
-function mascotLines() {
-  const out = [];
-  for (let y = 0; y < MASCOT.length; y += 2) {
-    let line = "";
-    for (let x = 0; x < MASCOT[y].length; x++) {
-      const a = PIX[MASCOT[y][x]], b = PIX[MASCOT[y + 1][x]];
-      line += a && b ? `\x1b[38;2;${a}m\x1b[48;2;${b}m▀\x1b[0m` : a ? `\x1b[38;2;${a}m▀\x1b[0m` : b ? `\x1b[38;2;${b}m▄\x1b[0m` : " ";
-    }
-    out.push(line);
-  }
-  return out;
+// The unlinux wordmark, built from per-letter glyphs so the columns always line up.
+const BIG = {
+  u: ["██╗   ██╗", "██║   ██║", "██║   ██║", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
+  n: ["███╗   ██╗", "████╗  ██║", "██╔██╗ ██║", "██║╚██╗██║", "██║ ╚████║", "╚═╝  ╚═══╝"],
+  l: ["██╗     ", "██║     ", "██║     ", "██║     ", "███████╗", "╚══════╝"],
+  i: ["██╗", "██║", "██║", "██║", "██║", "╚═╝"],
+  x: ["██╗  ██╗", "╚██╗██╔╝", " ╚███╔╝ ", " ██╔██╗ ", "██╔╝ ██╗", "╚═╝  ╚═╝"],
+};
+const SMALL = {
+  u: ["╻ ╻", "┃ ┃", "┗━┛"], n: ["┏┓╻", "┃┗┫", "╹ ╹"], l: ["╻  ", "┃  ", "┗━╸"], i: ["╻", "┃", "╹"], x: ["╻ ╻", "┏╋┛", "╹ ╹"],
+};
+function logoLines(cols) {
+  const font = cols >= 62 ? BIG : SMALL;
+  const rows = font.u.map((_, r) => [..."unlinux"].map((c) => font[c][r]).join(""));
+  const width = [...rows[0]].length;
+  // amber to violet, left to right
+  const color = (x) => { const t = x / Math.max(width - 1, 1); return [217 + (130 - 217) * t, 130 + (80 - 130) * t, 43 + (223 - 43) * t].map(Math.round).join(";"); };
+  const lines = rows.map((row) => [...row].map((ch, x) => ch === " " ? " " : `\x1b[38;2;${color(x)}m${ch}`).join("") + "\x1b[0m");
+  const sig = "by ayazmirza54";
+  lines.push(" ".repeat(Math.max(width - sig.length, 0)) + `\x1b[2m${sig}\x1b[0m`);
+  return lines;
 }
 
 async function start() {
@@ -552,10 +573,9 @@ async function start() {
     ok(term, "Started the kernel", performance.now() - t);
     ok(term, `Allocated ${MiB(w.memory.buffer.byteLength)} of memory`);
     ok(term, "Started Alpine Linux 3.22");
-    const m = mascotLines();
-    const info = ["", `\x1b[2mBooted in\x1b[0m \x1b[1m${((performance.now() - t0) / 1000).toFixed(2)} s\x1b[0m \x1b[2mon 1 CPU\x1b[0m`,
-      `\x1b[2mSource   \x1b[0m github.com/ayazmirza54/unlinux`, `\x1b[2mApps     \x1b[0m press \x1b[1mCtrl-Shift-O\x1b[0m`, ""];
-    term.write("\r\n" + (term.cols >= 64 ? m.map((l, i) => ` ${l}   ${info[i] || ""}`) : [...m.map((l) => ` ${l}`), ...info.filter(Boolean)]).join("\r\n") + "\r\n\r\n");
+    const info = [`\x1b[2mBooted in\x1b[0m \x1b[1m${((performance.now() - t0) / 1000).toFixed(2)} s\x1b[0m \x1b[2mon 1 CPU\x1b[0m`,
+      `\x1b[2mSource   \x1b[0m github.com/ayazmirza54/unlinux`, `\x1b[2mApps     \x1b[0m press \x1b[1mCtrl-Shift-O\x1b[0m`];
+    term.write("\r\n" + [...logoLines(term.cols - 2), "", ...info].map((l) => " " + l).join("\r\n") + "\r\n\r\n");
     term.write("Welcome to Alpine Linux 3.22 on unlinux (aarch64)\r\n");
     kick();
     if (!isPhone()) term.focus();
