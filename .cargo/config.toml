@@ -1,0 +1,3 @@
+# Static: the emulator re-execs itself inside the guest root, which has no x86_64 loader.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]
