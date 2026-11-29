@@ -59,7 +59,7 @@ session), Settings, a System window listing the kernel's processes, Docs, and a 
 
 | Category | Apps |
 | --- | --- |
-| Runtimes | Python 3.12, Lua 5.4, Perl, QuickJS, TCC |
+| Runtimes | Node.js 22, Ruby 3.4, Python 3.12, Lua 5.4, Perl, QuickJS, TCC |
 | Tools | Git, Vim, Nano, jq |
 | Databases | SQLite |
 | Games | NetHack, BSD games |
@@ -69,9 +69,15 @@ Apps are listed in `web/apps.json`. At build time `web/fetch-apps.py` resolves e
 Alpine packages and dependencies and packs them into `web/apps/<id>.tar.gz`. Opening an
 app unpacks that bundle into the in-memory file system and runs it in a new tab.
 
-What it doesn't do: network, guest threads (so Node, Ruby and other threaded programs
-don't run, and Vim reports `E1286` at startup), graphics, `/proc` (so `ps` shows nothing),
-stopping jobs with Ctrl-Z, and persistence (files live in memory until reload).
+Threads are real guest threads: `clone(CLONE_THREAD)` shares the address space, fd table
+and signal handlers, with futexes, `epoll`, `eventfd` and POSIX timers, so Node (V8's
+worker threads, libuv's event loop) and Ruby run. Anonymous memory is demand-paged, so
+V8's large address-space reservations cost nothing until touched.
+
+What it doesn't do: network, graphics, `/proc` (so `ps` shows nothing), stopping jobs with
+Ctrl-Z, and persistence (files live in memory until reload). Threads take turns on one
+CPU, and every instruction is interpreted: Node's REPL takes about 4 s to start and irb
+about 20 s.
 
 `cargo test --test sim_kernel` boots the same kernel natively. Point
 `UNLINUX_ROOTFS_TAR` at an uncompressed minirootfs tarball to enable it.
