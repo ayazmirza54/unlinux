@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>unlinux</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one screen. A thin instrument bar over a terminal that takes the rest. */
+:root {
+  --ground: #0d1117;     /* page */
+  --panel: #131a22;      /* terminal well */
+  --line: #233040;       /* hairlines */
+  --ink: #d5dde6;        /* text */
+  --muted: #8796a8;      /* secondary text */
+  --signal: #f2a65a;     /* amber: the one accent */
+  --ok: #7ec699;
+  --bad: #ef7d7d;
+  --ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body {
+  background: var(--ground); color: var(--ink); font-family: var(--ui);
+  display: flex; flex-direction: column; overflow: hidden;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 12px;
+  box-sizing: border-box; gap: 10px;
+}
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
+h1 { margin: 0; font: 600 18px/1 var(--mono); letter-spacing: -0.01em; }
+h1 span { color: var(--signal); }
+.spec { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.spec b { color: var(--ink); font-weight: 500; }
+.state {
+  margin-left: auto; font: 500 12px/1 var(--mono); letter-spacing: 0.04em; text-transform: uppercase;
+  display: inline-flex; align-items: center; gap: 8px; color: var(--muted);
+}
+.state i { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); }
+.state[data-s="running"] i { background: var(--ok); }
+.state[data-s="halted"] i, .state[data-s="error"] i { background: var(--bad); }
+.state[data-s="loading"] i { animation: pulse 1s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .state i { animation: none !important; } }
+.well {
+  flex: 1; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  padding: 8px 4px 8px 10px; display: flex; min-width: 0;
+}
+#term { flex: 1; min-width: 0; min-height: 0; }
+footer { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 16px; }
+footer code { font-family: var(--mono); color: var(--ink); font-size: 12px; }
+footer a { color: var(--signal); }
+@media (max-width: 600px) { .spec .wide { display: none; } }
+.xterm { cursor: text; position: relative; user-select: none; -ms-user-select: none; -webkit-user-select: none; } .xterm.focus, .xterm:focus { outline: none; } .xterm .xterm-helpers { position: absolute; top: 0; z-index: 5; } .xterm .xterm-helper-textarea { padding: 0; border: 0; margin: 0; position: absolute; opacity: 0; left: -9999em; top: 0; width: 0; height: 0; z-index: -5; white-space: nowrap; overflow: hidden; resize: none; } .xterm .composition-view { background: #000; color: #FFF; display: none; position: absolute; white-space: nowrap; z-index: 1; } .xterm .composition-view.active { display: block; } .xterm .xterm-viewport { background-color: #000; overflow-y: scroll; cursor: default; position: absolute; right: 0; left: 0; top: 0; bottom: 0; } .xterm .xterm-screen { position: relative; } .xterm .xterm-screen canvas { position: absolute; left: 0; top: 0; } .xterm .xterm-scroll-area { visibility: hidden; } .xterm-char-measure-element { display: inline-block; visibility: hidden; position: absolute; top: 0; left: -9999em; line-height: normal; } .xterm.enable-mouse-events { cursor: default; } .xterm.xterm-cursor-pointer, .xterm .xterm-cursor-pointer { cursor: pointer; } .xterm.column-select.focus { cursor: crosshair; } .xterm .xterm-accessibility:not(.debug), .xterm .xterm-message { position: absolute; left: 0; top: 0; bottom: 0; right: 0; z-index: 10; color: transparent; pointer-events: none; } .xterm .xterm-accessibility-tree:not(.debug) *::selection { color: transparent; } .xterm .xterm-accessibility-tree { user-select: text; white-space: pre; } .xterm .live-region { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; } .xterm-dim { opacity: 1 !important; } .xterm-underline-1 { text-decoration: underline; } .xterm-underline-2 { text-decoration: double underline; } .xterm-underline-3 { text-decoration: wavy underline; } .xterm-underline-4 { text-decoration: dotted underline; } .xterm-underline-5 { text-decoration: dashed underline; } .xterm-overline { text-decoration: overline; } .xterm-overline.xterm-underline-1 { text-decoration: overline underline; } .xterm-overline.xterm-underline-2 { text-decoration: overline double underline; } .xterm-overline.xterm-underline-3 { text-decoration: overline wavy underline; } .xterm-overline.xterm-underline-4 { text-decoration: overline dotted underline; } .xterm-overline.xterm-underline-5 { text-decoration: overline dashed underline; } .xterm-strikethrough { text-decoration: line-through; } .xterm-screen .xterm-decoration-container .xterm-decoration { z-index: 6; position: absolute; } .xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer { z-index: 7; } .xterm-decoration-overview-ruler { z-index: 8; position: absolute; top: 0; right: 0; pointer-events: none; } .xterm-decoration-top { z-index: 2; position: relative; }
+</style>
+</head>
+<body>
+<header>
+  <h1>un<span>linux</span></h1>
+  <div class="spec">
+    <span><b>aarch64</b> userland</span>
+    <span><b>Alpine 3.22</b> busybox, musl</span>
+    <span class="wide">Rust CPU + simulated kernel in <b>WebAssembly</b></span>
+  </div>
+  <div class="state" id="state" data-s="loading" role="status" aria-live="polite"><i></i><span id="state-text">Loading</span></div>
+</header>
+<div class="well"><div id="term" aria-label="Linux terminal"></div></div>
+<footer>
+  <span>Try <code>ls /bin</code>, <code>vi notes.txt</code>, <code>awk</code>, <code>sh</code> scripts, <code>sleep 2 &amp; jobs</code></span>
+  <span>Files live in memory; reload to start over. No network.</span>
+</footer>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script>
+// The tarball, or the same bytes base64-encoded for hosts that won't serve archives.
+const ROOTFS = ["alpine-minirootfs-aarch64.tar.gz", "alpine-minirootfs-aarch64.tar.gz.b64.txt"];
+const stateEl = document.getElementById("state");
+const setState = (s, text) => { stateEl.dataset.s = s; document.getElementById("state-text").textContent = text; };
+
+const term = new Terminal({
+  fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
+  fontSize: 14, cursorBlink: true, scrollback: 5000, convertEol: false,
+  theme: { background: "#131a22", foreground: "#d5dde6", cursor: "#f2a65a", cursorAccent: "#131a22", selectionBackground: "#f2a65a55",
+           black: "#1b2430", brightBlack: "#5c6b7d", red: "#ef7d7d", green: "#7ec699", yellow: "#f2c66d", blue: "#79a8e8",
+           magenta: "#c79bd9", cyan: "#6cc7c7", white: "#d5dde6", brightWhite: "#ffffff" },
+});
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(document.getElementById("term"));
+fit.fit();
+new ResizeObserver(() => fit.fit()).observe(document.querySelector(".well"));
+
+let w = null, tar = null, timer = 0, halted = false;
+const enc = new TextEncoder();
+const put = (bytes) => { const p = w.un_alloc(bytes.length); new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes); return p; };
+const drain = () => { const n = w.un_take_output(); if (n) term.write(new Uint8Array(w.memory.buffer, w.un_out_ptr(), n).slice()); };
+const kick = (ms = 0) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+
+function tick() {
+  if (halted) return;
+  const t0 = performance.now();
+  let s;
+  do { s = w.un_run(3000000); drain(); } while (s === 0 && performance.now() - t0 < 14);
+  if (s >= 2) {
+    halted = true;
+    setState("halted", "Halted");
+    term.write(`\r\n\x1b[2m[machine halted, exit code ${s - 2}. Press Enter to boot again]\x1b[0m\r\n`);
+  } else if (s === 0) {
+    kick(0);
+  } else {
+    const t = w.un_next_timer();
+    if (t >= 0) kick(Math.min(t, 1000));
+  }
+}
+
+function boot() {
+  halted = false;
+  term.reset();
+  if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("The kernel could not start /bin/sh from the rootfs.");
+  setState("running", "Running");
+  kick();
+}
+
+term.onData((d) => {
+  if (!w || !tar) return;
+  if (halted) { if (d.includes("\r")) boot(); return; }
+  const b = enc.encode(d);
+  w.un_input(put(b), b.length);
+  kick();
+});
+term.onResize(({ cols, rows }) => { if (w && tar && !halted) { w.un_resize(cols, rows); kick(); } });
+
+async function download(url, label) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  const total = +r.headers.get("content-length") || 0;
+  const reader = r.body.getReader();
+  const chunks = []; let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    setState("loading", total ? `${label} ${(got / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB` : `${label} ${(got / 1048576).toFixed(1)} MB`);
+  }
+  return new Blob(chunks);
+}
+
+(async () => {
+  try {
+    setState("loading", "Loading kernel");
+    const wasm = await (await download("unlinux.wasm", "Kernel")).arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(wasm, { env: { now_ms: () => performance.timeOrigin + performance.now() } });
+    w = instance.exports;
+    let gz;
+    try { gz = await download(ROOTFS[0], "Alpine rootfs"); } catch {
+      const b64 = await (await download(ROOTFS[1], "Alpine rootfs")).text();
+      const bin = atob(b64.trim());
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      gz = new Blob([bytes]);
+    }
+    setState("loading", "Unpacking rootfs");
+    const head = new Uint8Array(await gz.slice(0, 2).arrayBuffer());
+    // some hosts send .gz with Content-Encoding: gzip, so it may arrive already unpacked
+    tar = head[0] === 0x1f && head[1] === 0x8b
+      ? new Uint8Array(await new Response(gz.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+      : new Uint8Array(await gz.arrayBuffer());
+    setState("loading", "Booting");
+    boot();
+    term.focus();
+  } catch (e) {
+    setState("error", "Failed");
+    term.write(`\x1b[31munlinux could not start: ${e.message}\x1b[0m\r\n`);
+    console.error(e);
+  }
+})();
+</script>
+</body>
+</html>

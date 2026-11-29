@@ -1,19 +1,12 @@
 //! AArch64 (ARMv8.0-A) user-mode interpreter: integer, load/store, FP and the
 //! Advanced SIMD subset that distribution binaries actually use.
 //!
-//! Guest memory is identity-mapped into this process: a guest address is a host
-//! pointer. That keeps loads/stores and syscall pointer arguments free.
+//! Guest memory goes through `crate::mem`: identity-mapped host memory in the
+//! native emulator, a software MMU in the browser kernel.
+
+pub use crate::mem::{cas, ld, st};
 
 pub type Res = Result<bool, String>; // Ok(true) = SVC taken
-
-#[inline]
-pub fn ld<T: Copy>(a: u64) -> T {
-    unsafe { (a as *const T).read_unaligned() }
-}
-#[inline]
-pub fn st<T>(a: u64, v: T) {
-    unsafe { (a as *mut T).write_unaligned(v) }
-}
 #[inline]
 pub fn bits(i: u32, hi: u32, lo: u32) -> u32 {
     (i >> lo) & (((1u64 << (hi - lo + 1)) - 1) as u32)
@@ -363,7 +356,7 @@ impl Cpu {
         if op0 == 1 {
             if !l && op1 == 3 && crn == 7 && crm == 4 && op2 == 1 {
                 let a = self.r(rt) & !63;
-                unsafe { std::ptr::write_bytes(a as *mut u8, 0, 64) }; // DC ZVA
+                crate::mem::zero(a, 64); // DC ZVA
             }
             return Ok(false); // other cache maintenance: no-op
         }
@@ -379,7 +372,7 @@ impl Cpu {
                 CTR_EL0 => 0x8444_c004,
                 MIDR_EL1 => 0x410f_d083,
                 CNTFRQ_EL0 => 1_000_000_000,
-                CNTVCT_EL0 => crate::sys::monotonic_ns(),
+                CNTVCT_EL0 => crate::mem::now_ns(),
                 _ => 0, // ID registers etc.: report no optional features
             };
             self.w(rt, v);
@@ -875,24 +868,6 @@ impl Cpu {
 
 static PAIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Atomic compare-and-swap on guest memory; returns the value found.
-pub fn cas(a: u64, size: u32, old: u64, new: u64) -> u64 {
-    use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering::SeqCst};
-    macro_rules! go {
-        ($t:ty, $at:ty) => {
-            match unsafe { <$at>::from_ptr(a as *mut $t) }.compare_exchange(old as $t, new as $t, SeqCst, SeqCst) {
-                Ok(v) | Err(v) => v as u64,
-            }
-        };
-    }
-    match size {
-        0 => go!(u8, AtomicU8),
-        1 => go!(u16, AtomicU16),
-        2 => go!(u32, AtomicU32),
-        _ => go!(u64, AtomicU64),
-    }
-}
-
 fn crc32(acc: u64, val: u64, sz: u32, castagnoli: bool) -> u64 {
     let poly: u32 = if castagnoli { 0x82F63B78 } else { 0xEDB88320 };
     let mut crc = acc as u32;
@@ -915,86 +890,4 @@ pub fn lane_set(v: &mut u128, es: u32, i: u32, x: u64) {
     let b = 8 << es;
     let m = (ones(b) as u128) << (i * b);
     *v = (*v & !m) | (((x & ones(b)) as u128) << (i * b));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(code: &[u32], setup: impl Fn(&mut Cpu)) -> Cpu {
-        let mut c = Cpu::default();
-        c.pc = code.as_ptr() as u64;
-        setup(&mut c);
-        for _ in code {
-            c.step().unwrap();
-        }
-        c
-    }
-
-    #[test]
-    fn bitmask_imm() {
-        // and x0, x1, #0xff  => N=1 immr=0 imms=7
-        assert_eq!(decode_bit_masks(1, 7, 0, true, 64).unwrap().0, 0xff);
-        // orr w0, wzr, #0x55555555 => N=0 immr=0 imms=0b111100
-        assert_eq!(decode_bit_masks(0, 0b111100, 0, true, 32).unwrap().0, 0x5555_5555);
-    }
-
-    #[test]
-    fn arith_and_flags() {
-        // subs x2, x0, x1 ; csinc x3, xzr, xzr, ne (cset x3, eq) ; ubfx x4, x0, #4, #8 ; madd x5, x0, x1, x0
-        let c = run(&[0xeb010002, 0x9a9f17e3, 0xd3442c04, 0x9b010005], |c| {
-            c.x[0] = 0x1234;
-            c.x[1] = 0x1234;
-        });
-        assert_eq!(c.x[2], 0);
-        assert_eq!(c.x[3], 1);
-        assert_eq!(c.x[4], 0x23);
-        assert_eq!(c.x[5], 0x1234 * 0x1234 + 0x1234);
-    }
-
-    #[test]
-    fn loads_stores() {
-        let mut buf = [0u64; 4];
-        let p = buf.as_mut_ptr() as u64;
-        // stp x0, x1, [x2] ; ldr w3, [x2, #8] ; ldrsb x4, [x2]
-        let c = run(&[0xa9000440, 0xb9400843, 0x39800044], |c| {
-            c.x[0] = 0xff;
-            c.x[1] = 0xdead_beef_0000_0007;
-            c.x[2] = p;
-        });
-        assert_eq!(buf[1], 0xdead_beef_0000_0007);
-        assert_eq!(c.x[3], 7);
-        assert_eq!(c.x[4], u64::MAX);
-    }
-
-    #[test]
-    fn fp_and_simd() {
-        // scvtf d0, x0 ; fmov d1, #2.0 ; fmul d2, d0, d1 ; fcvtzs x1, d2 ; movi v3.16b, #0x41 ; addv b4, v3.16b ; umov w2, v4.b[0]
-        let c = run(&[0x9e620000, 0x1e601001, 0x1e610802, 0x9e780041, 0x4f02e423, 0x4e31b864, 0x0e013c82], |c| c.x[0] = 21);
-        assert_eq!(c.x[1], 42);
-        assert_eq!(c.x[2], (0x41u32 * 16) as u8 as u64);
-    }
-
-    #[test]
-    fn fp_simd_convert() {
-        // fmov d0, x0 ; fcvtzs d31, d0 ; fmov x1, d31 ; scvtf d2, d31 ; fneg v3.2d, v2.2d ; fmov x2, d3
-        let c = run(&[0x9e670000, 0x5ee1b81f, 0x9e6603e1, 0x5e61dbe2, 0x6ee0f843, 0x9e660062], |c| c.x[0] = (-7.9f64).to_bits());
-        assert_eq!(c.x[1] as i64, -7);
-        assert_eq!(f64::from_bits(c.x[2]), 7.0);
-    }
-
-    #[test]
-    fn neon_misc() {
-        // fmov d0, x0 ; fmov d1, x1 ; fabd d3, d0, d1 ; fmov x2, d3 ; dup v4.8h, w3 ;
-        // addhn v5.8b, v4.8h, v4.8h ; umov w4, v5.b[7] ; uaddlp v6.8h, v5.16b ; umov w5, v6.h[0]
-        let code = [0x9e670000, 0x9e670021, 0x7ee1d403, 0x9e660062, 0x4e020c64, 0x0e244085, 0x0e0f3ca4, 0x6e2028a6, 0x0e023cc5];
-        let c = run(&code, |c| {
-            c.x[0] = 1.5f64.to_bits();
-            c.x[1] = 4.0f64.to_bits();
-            c.x[3] = 0x4080;
-        });
-        assert_eq!(f64::from_bits(c.x[2]), 2.5);
-        assert_eq!(c.x[4], 0x81);
-        assert_eq!(c.x[5], 0x102);
-    }
 }

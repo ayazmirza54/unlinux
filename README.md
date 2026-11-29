@@ -8,7 +8,7 @@ and builds to one static binary.
 Inspired by [unkernel](https://unkernel.dev/). unkernel compiles the real Linux kernel to
 WebAssembly and emulates only user space. unlinux takes the *syscall emulator* route:
 an aarch64 CPU interpreter runs the guest's user code, and its system calls are served
-by the host's Linux kernel. That keeps it small (~3k lines). The trade-off is that the
+by the host's Linux kernel. That keeps it small (~3k lines). For the browser, it also has its own simulated kernel (below). The trade-off is that the
 guest sees the host kernel, not its own.
 
 ```console
@@ -22,7 +22,43 @@ aarch64
 aarch64
 ```
 
-## Usage
+## In the browser
+
+The same CPU also runs in WebAssembly on top of a **simulated Linux kernel** written in
+Rust (`src/kernel/`), because a browser has no host kernel to pass syscalls to. It boots
+Alpine's real aarch64 busybox to an interactive shell in under a second.
+
+```console
+$ rustup target add wasm32-unknown-unknown
+$ web/build.sh                          # builds web/unlinux.wasm, fetches the Alpine rootfs
+$ python3 -m http.server -d web 8000    # then open http://localhost:8000
+```
+
+`web/` is a static site (the page, a ~200 KB wasm kernel and the 4 MB rootfs), so any
+static host can serve it. The terminal is xterm.js.
+
+The simulated kernel provides:
+
+- **Processes:** `fork`, `execve` (ELF, PIE, dynamic linking through the guest's
+  `ld.so`, and `#!` scripts), `wait4`, process groups and sessions. A round-robin
+  scheduler runs them, and a syscall that would block is re-executed when retried.
+- **Memory:** a software MMU, with per-process page tables and a small TLB. `fork`
+  copies the address space. `brk`, `mmap` (anonymous and file-backed), `munmap` and
+  `mremap` are supported.
+- **Files:** an in-memory file system unpacked from the rootfs tarball, with `/dev/null`,
+  `/dev/zero`, `/dev/urandom` and `/dev/tty`, plus pipes.
+- **Terminal:** a tty with termios and a canonical-mode line editor. Ctrl-C and Ctrl-\
+  signal the foreground process group, and `TIOCGWINSZ` follows the page size.
+- **Signals:** handlers, masks, `sigsuspend`, `SA_RESTART`, and default actions.
+- **Timers:** `poll`/`select` with timeouts, `nanosleep`, and clocks.
+
+What it doesn't do: network, guest threads, `/proc` (so `ps` shows nothing), stopping
+jobs with Ctrl-Z, and persistence (files live in memory until reload).
+
+`cargo test --test sim_kernel` boots the same kernel natively. Point
+`UNLINUX_ROOTFS_TAR` at an uncompressed minirootfs tarball to enable it.
+
+## Usage (native)
 
 ```
 unlinux [--root DIR] [PROGRAM [ARGS...]]
@@ -88,6 +124,7 @@ These have been tested on Alpine 3.22 (musl) and Debian 12 (glibc) arm64:
 ## Tests
 
 ```console
-$ cargo test --release      # instruction-level unit tests
-$ tests/smoke.sh            # downloads an Alpine rootfs and checks real commands
+$ cargo test --release      # CPU, file system and tty unit tests
+$ tests/smoke.sh            # native: downloads an Alpine rootfs and checks real commands
+$ UNLINUX_ROOTFS_TAR=alpine.tar cargo test --release --test sim_kernel   # simulated kernel
 ```

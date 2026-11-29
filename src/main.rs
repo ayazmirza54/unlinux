@@ -2,6 +2,9 @@
 //! x86_64 Linux host. An aarch64 interpreter plus a Linux syscall layer.
 
 mod cpu;
+#[cfg(test)]
+mod cpu_tests;
+mod mem;
 mod simd;
 mod sys;
 
