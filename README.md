@@ -86,7 +86,10 @@ and `curl`, `wget` and `apk add` reach the internet as on any Linux box.
   Dockerfile). It allows ports 80 and 443 only, blocks private and loopback addresses, and accepts
   only the origins in `ALLOWED_ORIGINS`. Vercel's acceptable use policy rules out proxies, so
   host it elsewhere.
-- **Point the page at it:** Settings, Network proxy, or `?wisp=wss://your-proxy/` in the URL.
+- **Deploy it on Fly.io** (`server/fly.toml` is ready): `cd server`, `fly launch --copy-config --name <unique-name> --yes`,
+  then `fly deploy`. It stops when idle and wakes on the next connection.
+- **Point the page at it:** set `WISP_DEFAULT` in `web/index.html` for everyone, or per visitor in Settings,
+  Network proxy, or `?wisp=wss://your-proxy/` in the URL.
 - **Wisp limits** (as in unkernel): every name resolves and a bad one fails at connect time as a reset; no
   half-close; no UDP beyond DNS; no inbound connections.
 - **Without a proxy,** `/usr/bin/curl` is a fallback that goes through the browser's `fetch()` via

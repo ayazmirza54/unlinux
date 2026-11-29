@@ -430,7 +430,8 @@ async function doFetch(b, gen) {
 // carries them to a Wisp proxy, which resolves names and opens the real connections.
 // TLS runs inside the guest, so the proxy sees host names and ports, not content.
 const NET = { ws: null, up: false, init: 0, credit: new Map(), backlog: new Map(), retry: 0 };
-const wispUrl = () => new URLSearchParams(location.search).get("wisp") ?? prefs.wisp ?? "";
+const WISP_DEFAULT = ""; // the deployed proxy (server/), e.g. "wss://unlinux-wisp.fly.dev/"; empty = no network until one is set
+const wispUrl = () => new URLSearchParams(location.search).get("wisp") ?? (prefs.wisp || WISP_DEFAULT);
 const wispPacket = (type, id, payload) => {
   const b = new Uint8Array(5 + payload.length);
   b[0] = type; new DataView(b.buffer).setUint32(1, id, true); b.set(payload, 5);

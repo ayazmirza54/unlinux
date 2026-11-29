@@ -1,0 +1,26 @@
+# Fly.io config for the unlinux network proxy. From this folder:
+#   fly launch --copy-config --name <a-unique-name> --yes
+#   fly deploy
+# Then set the page's proxy to wss://<a-unique-name>.fly.dev/
+primary_region = "iad"
+
+[env]
+  # Pages allowed to connect; comma-separated.
+  ALLOWED_ORIGINS = "https://unlinux.vercel.app"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stops when nobody is connected, starts on the next connection (a second or two).
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
