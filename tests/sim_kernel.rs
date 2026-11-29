@@ -12,13 +12,13 @@ fn session(script: &str) -> Option<String> {
     let mut fed = false;
     for _ in 0..20_000 {
         let s = kernel::k().run(2_000_000);
-        out.extend(kernel::take_output());
+        out.extend(kernel::take_output(0));
         if let Status::Halted(_) = s {
             break;
         }
         if s == Status::Idle {
             if !fed {
-                kernel::input(script.as_bytes());
+                kernel::input(0, script.as_bytes());
                 fed = true;
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(5));

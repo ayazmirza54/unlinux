@@ -53,8 +53,25 @@ The simulated kernel provides:
 - **Signals:** handlers, masks, `sigsuspend`, `SA_RESTART`, and default actions.
 - **Timers:** `poll`/`select` with timeouts, `nanosleep`, and clocks.
 
-What it doesn't do: network, guest threads, `/proc` (so `ps` shows nothing), stopping
-jobs with Ctrl-Z, and persistence (files live in memory until reload).
+The page is a small desktop: a terminal window with tabs (each tab is its own tty and
+session), Settings, a System window listing the kernel's processes, Docs, and a launcher
+(`Ctrl-Shift-O`) with installable apps:
+
+| Category | Apps |
+| --- | --- |
+| Runtimes | Python 3.12, Lua 5.4, Perl, QuickJS, TCC |
+| Tools | Git, Vim, Nano, jq |
+| Databases | SQLite |
+| Games | NetHack, BSD games |
+| Fun | FIGlet, cmatrix, sl |
+
+Apps are listed in `web/apps.json`. At build time `web/fetch-apps.py` resolves each app's
+Alpine packages and dependencies and packs them into `web/apps/<id>.tar.gz`. Opening an
+app unpacks that bundle into the in-memory file system and runs it in a new tab.
+
+What it doesn't do: network, guest threads (so Node, Ruby and other threaded programs
+don't run, and Vim reports `E1286` at startup), graphics, `/proc` (so `ps` shows nothing),
+stopping jobs with Ctrl-Z, and persistence (files live in memory until reload).
 
 `cargo test --test sim_kernel` boots the same kernel natively. Point
 `UNLINUX_ROOTFS_TAR` at an uncompressed minirootfs tarball to enable it.

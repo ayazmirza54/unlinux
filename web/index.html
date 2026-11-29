@@ -6,34 +6,40 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>unlinux</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<meta name="description" content="Alpine Linux for aarch64, running in your browser: a Rust CPU emulator and simulated kernel compiled to WebAssembly.">
+<meta name="description" content="Alpine Linux for aarch64, running in your browser: a Rust CPU emulator and simulated kernel compiled to WebAssembly, with apps to install.">
 <meta name="theme-color" content="#0f1a1f">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
 <style>
-/* Layout: a desktop. Status bar on top, one glass terminal window, a floating dock. */
+/* Layout: a desktop. Status bar, floating glass windows, a dock, and a full-screen app launcher. */
 :root {
-  --glass: rgba(246, 248, 249, 0.74);
+  --glass: rgba(246, 248, 249, 0.76);
+  --glass-solid: #f3f5f6;
   --glass-edge: rgba(255, 255, 255, 0.55);
   --chip: rgba(15, 30, 40, 0.07);
+  --chip-strong: rgba(15, 30, 40, 0.12);
   --ink: #1d2328;
   --muted: #66727c;
   --accent: #8250df;
   --ok: #1a7f37;
+  --bad: #cf222e;
   --bar-ink: #f4f7f8;
   --shadow: 0 24px 60px rgba(8, 20, 28, 0.35), 0 2px 8px rgba(8, 20, 28, 0.18);
   --ui: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
-  --glass: rgba(22, 27, 32, 0.78); --glass-edge: rgba(255, 255, 255, 0.10); --chip: rgba(255, 255, 255, 0.09);
-  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; color-scheme: dark; } }
+  --glass: rgba(22, 27, 32, 0.80); --glass-solid: #191e23; --glass-edge: rgba(255, 255, 255, 0.10);
+  --chip: rgba(255, 255, 255, 0.08); --chip-strong: rgba(255, 255, 255, 0.14);
+  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; --bad: #ff7b72; color-scheme: dark; } }
 :root[data-theme="dark"] {
-  --glass: rgba(22, 27, 32, 0.78); --glass-edge: rgba(255, 255, 255, 0.10); --chip: rgba(255, 255, 255, 0.09);
-  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; color-scheme: dark; }
+  --glass: rgba(22, 27, 32, 0.80); --glass-solid: #191e23; --glass-edge: rgba(255, 255, 255, 0.10);
+  --chip: rgba(255, 255, 255, 0.08); --chip-strong: rgba(255, 255, 255, 0.14);
+  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; --bad: #ff7b72; color-scheme: dark; }
 html, body { height: 100%; margin: 0; }
 [hidden] { display: none !important; }
 body { background: #0f1a1f; color: var(--ink); font-family: var(--ui); overflow: hidden; }
+button { font: inherit; }
 #wall { position: fixed; inset: 0; width: 100%; height: 100%; }
 #desktop { position: fixed; inset: 0; display: flex; flex-direction: column; }
 
@@ -41,84 +47,143 @@ body { background: #0f1a1f; color: var(--ink); font-family: var(--ui); overflow:
   height: 30px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding-top: env(safe-area-inset-top, 0px);
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
-  color: var(--bar-ink); font-size: 13px; text-shadow: 0 1px 2px rgba(0,0,0,.35); position: relative; z-index: 3;
+  color: var(--bar-ink); font-size: 13px; text-shadow: 0 1px 2px rgba(0,0,0,.35); position: relative; z-index: 50;
 }
-.topbar .app { display: flex; align-items: center; gap: 8px; }
+.topbar .app { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .topbar .app b { font-weight: 600; }
-.topbar .app span { opacity: .75; }
+.topbar .app span { opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tray { display: flex; align-items: center; gap: 12px; }
 .tray [data-tip] { display: inline-flex; position: relative; opacity: .9; }
-.tray svg, .topbar .app svg { width: 15px; height: 15px; }
+.tray svg, .topbar .app svg { width: 15px; height: 15px; flex: none; }
 .tray .led { position: absolute; right: -3px; bottom: -1px; width: 5px; height: 5px; border-radius: 50%; background: #9aa4ab; }
 .tray [data-busy="1"] .led { background: #6fdd8b; }
 [data-tip]:hover::after, [data-tip]:focus-visible::after {
   content: attr(data-tip); position: absolute; top: 22px; right: 0; white-space: nowrap; font: 12px var(--ui); text-shadow: none;
-  background: var(--glass); color: var(--ink); padding: 5px 8px; border-radius: 6px; box-shadow: var(--shadow);
-  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+  background: var(--glass-solid); color: var(--ink); padding: 5px 8px; border-radius: 6px; box-shadow: var(--shadow);
 }
 
 .area { flex: 1; position: relative; min-height: 0; }
 .win {
-  position: absolute; left: 50%; top: 4%; transform: translateX(-50%);
-  width: min(1066px, calc(100% - 64px)); height: min(700px, calc(100% - 96px));
-  display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; z-index: 2;
+  position: absolute; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; z-index: 10;
   background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow);
   backdrop-filter: blur(26px) saturate(1.25); -webkit-backdrop-filter: blur(26px) saturate(1.25);
+  min-width: 280px; min-height: 160px;
 }
-.win.max { left: 0; top: 0; transform: none; width: 100%; height: calc(100% - 70px); border-radius: 0; border-width: 0 0 1px; }
-.win[hidden] { display: none; }
-.strip { height: 34px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; color: var(--muted); user-select: none; cursor: default; }
-.strip svg { width: 14px; height: 14px; }
-.tab { font: 13px var(--mono); color: var(--ink); background: var(--chip); padding: 4px 9px; border-radius: 6px; }
-.strip .grow { flex: 1; align-self: stretch; }
-.strip button, .dock button, .dock a {
-  border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; display: grid; place-items: center;
+.win.max { left: 0 !important; top: 0 !important; width: 100% !important; height: calc(100% - 70px) !important; border-radius: 0; border-width: 0 0 1px; }
+.strip { height: 34px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 6px 0 12px; color: var(--muted); user-select: none; cursor: default; }
+.strip > svg { width: 14px; height: 14px; flex: none; }
+.strip .title { font-size: 13px; font-weight: 500; color: var(--ink); }
+.tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tab {
+  display: flex; align-items: center; gap: 4px; font: 13px var(--mono); color: var(--muted);
+  padding: 3px 4px 3px 9px; border-radius: 6px; border: 0; background: transparent; cursor: pointer; white-space: nowrap;
 }
-.strip button { width: 26px; height: 26px; border-radius: 6px; }
-.strip button:hover { background: var(--chip); color: var(--ink); }
-.strip button svg { width: 12px; height: 12px; }
-.term-wrap { flex: 1; min-height: 0; padding: 4px 6px 8px 12px; display: flex; }
-#term { flex: 1; min-width: 0; min-height: 0; }
+.tab[aria-selected="true"] { background: var(--chip); color: var(--ink); }
+.tab .x { width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center; opacity: .55; }
+.tab .x:hover { background: var(--chip-strong); opacity: 1; }
+.tab .x svg { width: 9px; height: 9px; }
+.tab.con { padding-right: 9px; }
+.strip .grow { flex: 1; align-self: stretch; min-width: 8px; }
+.strip button.ctl { border: 0; background: transparent; color: inherit; width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; cursor: pointer; flex: none; }
+.strip button.ctl:hover { background: var(--chip); color: var(--ink); }
+.strip button.ctl svg { width: 12px; height: 12px; }
+.panes { flex: 1; min-height: 0; position: relative; }
+.pane { position: absolute; inset: 0; padding: 4px 6px 8px 12px; display: flex; }
+.pane > div { flex: 1; min-width: 0; min-height: 0; }
+.content { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; font-size: 13.5px; line-height: 1.5; }
 
 .dock {
   position: absolute; left: 50%; transform: translateX(-50%);
-  bottom: calc(6px + env(safe-area-inset-bottom, 0px)); z-index: 4;
+  bottom: calc(6px + env(safe-area-inset-bottom, 0px)); z-index: 40;
   display: flex; gap: 8px; padding: 6px; border-radius: 14px;
   background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow);
   backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
 }
-.dock button, .dock a { width: 38px; height: 38px; border-radius: 10px; color: var(--ink); position: relative; }
+.dock button, .dock a { width: 38px; height: 38px; border-radius: 10px; color: var(--ink); position: relative; border: 0; background: transparent; padding: 0; cursor: pointer; display: grid; place-items: center; }
 .dock button:hover, .dock a:hover { background: var(--chip); }
 .dock svg { width: 20px; height: 20px; }
-.dock .term-btn { background: #1d2328; color: #f4f7f8; }
-:root[data-theme="dark"] .dock .term-btn { background: #f4f7f8; color: #1d2328; }
-.dock .term-btn::after { content: ""; position: absolute; bottom: -5px; width: 4px; height: 4px; border-radius: 50%; background: var(--ink); }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dock .on { background: #1d2328; color: #f4f7f8; }
+.dock .on:hover { background: #2a3238; }
+.dock [data-open="1"]::after { content: ""; position: absolute; bottom: -5px; width: 4px; height: 4px; border-radius: 50%; background: var(--ink); }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.pop {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(66px + env(safe-area-inset-bottom, 0px)); z-index: 5;
-  width: min(340px, calc(100% - 32px)); padding: 12px; border-radius: 12px; display: grid; gap: 10px;
-  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow); color: var(--ink);
-  backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); font-size: 13px;
+/* settings, system, docs */
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--chip); }
+.set-row div { display: flex; gap: 4px; flex-wrap: wrap; }
+.set-row button { font-size: 12.5px; color: var(--ink); background: var(--chip); border: 0; border-radius: 7px; padding: 6px 10px; cursor: pointer; }
+.set-row button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 8px 0 12px; }
+.stat { background: var(--chip); border-radius: 8px; padding: 8px 10px; }
+.stat small { display: block; font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.stat b { font: 600 16px var(--mono); font-variant-numeric: tabular-nums; }
+.ps-wrap { overflow-x: auto; }
+table.ps { width: 100%; border-collapse: collapse; font: 12.5px var(--mono); font-variant-numeric: tabular-nums; }
+.ps th { text-align: left; font: 500 11px var(--ui); color: var(--muted); letter-spacing: .05em; text-transform: uppercase; padding: 4px 8px; border-bottom: 1px solid var(--chip-strong); }
+.ps td { padding: 4px 8px; border-bottom: 1px solid var(--chip); white-space: nowrap; }
+.ps td.cmd { white-space: normal; word-break: break-all; min-width: 160px; }
+.ps button { font: 11.5px var(--ui); border: 0; background: var(--chip); color: var(--bad); border-radius: 5px; padding: 2px 7px; cursor: pointer; }
+.docs h2 { font-size: 15px; margin: 14px 0 4px; }
+.docs p, .docs li { max-width: 64ch; color: var(--ink); }
+.docs ul { padding-left: 18px; margin: 4px 0; }
+.docs code { font: 12.5px var(--mono); background: var(--chip); padding: 1px 4px; border-radius: 4px; }
+.docs a { color: var(--accent); }
+
+/* launcher */
+.launcher {
+  position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center;
+  background: radial-gradient(ellipse at 30% 90%, rgba(40, 48, 40, .85), rgba(6, 12, 12, .92) 60%);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); color: #e9eef1;
+  padding: calc(28px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) calc(14px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
 }
-.pop h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.pop .cmds { display: grid; gap: 4px; }
-.pop .cmds button, .pop .row button {
-  text-align: left; font: 12.5px var(--mono); color: var(--ink); background: var(--chip); border: 0; border-radius: 7px; padding: 7px 9px; cursor: pointer;
+.search { position: relative; width: min(290px, 100%); flex: none; }
+.search svg { position: absolute; left: 11px; top: 50%; translate: 0 -50%; width: 14px; height: 14px; opacity: .7; }
+.search input {
+  width: 100%; box-sizing: border-box; height: 36px; border-radius: 10px; border: 1px solid rgba(255,255,255,.22);
+  background: rgba(255,255,255,.08); color: inherit; font: 15px var(--ui); padding: 0 12px 0 32px;
 }
-.pop .cmds button span { display: block; color: var(--muted); font-family: var(--ui); margin-top: 2px; }
-.pop .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.pop .row div { display: flex; gap: 4px; }
-.pop .row button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.search input::placeholder { color: rgba(233,238,241,.55); }
+.crumb { margin-top: 18px; display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 26px; }
+.crumb button { border: 0; background: rgba(255,255,255,.1); color: inherit; border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+.grid {
+  flex: 1; min-height: 0; overflow-y: auto; width: min(640px, 100%); margin-top: 18px;
+  display: grid; grid-template-columns: repeat(4, 1fr); align-content: start; gap: 12px 8px; padding: 4px;
+}
+.item {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 4px 12px; border-radius: 14px;
+  border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 14.5px; text-align: center; min-width: 0;
+}
+.item span.label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item[aria-selected="true"], .item:hover { background: rgba(255,255,255,.09); }
+.item .badge { font-size: 11px; opacity: .6; margin-top: -6px; }
+.ico { position: relative; width: 62px; height: 62px; flex: none; }
+.tile {
+  position: absolute; inset: 0; border-radius: 15px; display: grid; place-items: center; color: #fff;
+  box-shadow: 0 8px 18px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.25);
+  font: 700 24px/1 var(--ui); letter-spacing: -.02em;
+}
+.tile svg { width: 32px; height: 32px; }
+.folder .tile.b1 { transform: translateX(-12px) rotate(-9deg) scale(.86); filter: brightness(.85); }
+.folder .tile.b2 { transform: translateX(12px) rotate(9deg) scale(.86); filter: brightness(.85); }
+.lfoot { text-align: center; font-size: 13.5px; display: grid; gap: 6px; margin-top: 10px; flex: none; }
+.lfoot .what { min-height: 1.4em; color: #dfe6ea; }
+.lfoot .keys { font: 12px var(--mono); color: rgba(233,238,241,.6); }
+.lfoot kbd { font: 11px var(--mono); border: 1px solid rgba(255,255,255,.3); border-radius: 4px; padding: 0 4px; }
+.empty { grid-column: 1 / -1; text-align: center; opacity: .7; padding: 24px; }
+
 .credit { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); font-size: 11px; color: rgba(255,255,255,.6); z-index: 1; }
 .credit a { color: inherit; }
 
 @media (max-width: 640px), (pointer: coarse) {
-  .win, .win.max { left: 0; top: 0; transform: none; width: 100%; height: calc(100% - 62px - env(safe-area-inset-bottom, 0px)); border-radius: 0; border-width: 0; }
-  .strip .winctl, .credit, .tray .wide { display: none; }
+  .win, .win.max { left: 0 !important; top: 0 !important; width: 100% !important; height: calc(100% - 62px - env(safe-area-inset-bottom, 0px)) !important; border-radius: 0; border-width: 0; }
+  .strip .ctl.mm, .credit, .tray .wide { display: none !important; }
   .topbar { background: var(--glass); color: var(--ink); text-shadow: none; backdrop-filter: blur(20px); }
+  .grid { gap: 6px 2px; }
+  .item { font-size: 12.5px; gap: 8px; }
+  .ico { width: 54px; height: 54px; }
+  .tile { border-radius: 13px; font-size: 20px; }
+  .lfoot .keys { display: none; }
 }
-@media (prefers-reduced-motion: no-preference) { .win { transition: opacity .15s ease; } }
+@media (prefers-reduced-motion: no-preference) { .launcher { animation: fade .14s ease-out; } @keyframes fade { from { opacity: 0; } } }
 .xterm { cursor: text; position: relative; user-select: none; -ms-user-select: none; -webkit-user-select: none; } .xterm.focus, .xterm:focus { outline: none; } .xterm .xterm-helpers { position: absolute; top: 0; z-index: 5; } .xterm .xterm-helper-textarea { padding: 0; border: 0; margin: 0; position: absolute; opacity: 0; left: -9999em; top: 0; width: 0; height: 0; z-index: -5; white-space: nowrap; overflow: hidden; resize: none; } .xterm .composition-view { background: #000; color: #FFF; display: none; position: absolute; white-space: nowrap; z-index: 1; } .xterm .composition-view.active { display: block; } .xterm .xterm-viewport { background-color: #000; overflow-y: scroll; cursor: default; position: absolute; right: 0; left: 0; top: 0; bottom: 0; } .xterm .xterm-screen { position: relative; } .xterm .xterm-screen canvas { position: absolute; left: 0; top: 0; } .xterm .xterm-scroll-area { visibility: hidden; } .xterm-char-measure-element { display: inline-block; visibility: hidden; position: absolute; top: 0; left: -9999em; line-height: normal; } .xterm.enable-mouse-events { cursor: default; } .xterm.xterm-cursor-pointer, .xterm .xterm-cursor-pointer { cursor: pointer; } .xterm.column-select.focus { cursor: crosshair; } .xterm .xterm-accessibility:not(.debug), .xterm .xterm-message { position: absolute; left: 0; top: 0; bottom: 0; right: 0; z-index: 10; color: transparent; pointer-events: none; } .xterm .xterm-accessibility-tree:not(.debug) *::selection { color: transparent; } .xterm .xterm-accessibility-tree { user-select: text; white-space: pre; } .xterm .live-region { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; } .xterm-dim { opacity: 1 !important; } .xterm-underline-1 { text-decoration: underline; } .xterm-underline-2 { text-decoration: double underline; } .xterm-underline-3 { text-decoration: wavy underline; } .xterm-underline-4 { text-decoration: dotted underline; } .xterm-underline-5 { text-decoration: dashed underline; } .xterm-overline { text-decoration: overline; } .xterm-overline.xterm-underline-1 { text-decoration: overline underline; } .xterm-overline.xterm-underline-2 { text-decoration: overline double underline; } .xterm-overline.xterm-underline-3 { text-decoration: overline wavy underline; } .xterm-overline.xterm-underline-4 { text-decoration: overline dotted underline; } .xterm-overline.xterm-underline-5 { text-decoration: overline dashed underline; } .xterm-strikethrough { text-decoration: line-through; } .xterm-screen .xterm-decoration-container .xterm-decoration { z-index: 6; position: absolute; } .xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer { z-index: 7; } .xterm-decoration-overview-ruler { z-index: 8; position: absolute; top: 0; right: 0; pointer-events: none; } .xterm-decoration-top { z-index: 2; position: relative; }
 .xterm-viewport { background: transparent !important; }
 </style>
@@ -127,10 +192,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 <canvas id="wall" aria-hidden="true"></canvas>
 <div id="desktop">
   <div class="topbar">
-    <div class="app">
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8.5 12.5h5"/></svg>
-      <b>Terminal</b><span>Console</span>
-    </div>
+    <div class="app"><span id="focus-icon"></span><b id="focus-name">Terminal</b><span id="focus-sub">Console</span></div>
     <div class="tray">
       <span id="cpu" data-tip="CPU: starting" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg><i class="led"></i></span>
       <span id="mem" data-tip="Memory" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="4.5" width="13" height="6" rx="1"/><path d="M4 10.5v2M7 10.5v2M10 10.5v2M13 10.5v2"/></svg></span>
@@ -138,42 +200,76 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
       <span class="wide" data-tip="Network: none in the browser" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12M3 3l10 10"/></svg></span>
     </div>
   </div>
-  <div class="area">
-    <section class="win" id="win" aria-label="Terminal window">
-      <div class="strip" id="strip">
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8.5 12.5h5"/></svg>
-        <span class="tab">con</span>
-        <span class="grow"></span>
-        <button class="winctl" id="min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 6h8"/></svg></button>
-        <button class="winctl" id="max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1"/></svg></button>
-      </div>
-      <div class="term-wrap"><div id="term" aria-label="Linux console"></div></div>
-    </section>
-    <div class="pop" id="pop-apps" role="dialog" aria-label="Things to try" hidden>
-      <h2>Try a command</h2>
-      <div class="cmds" id="cmds"></div>
-    </div>
-    <div class="pop" id="pop-settings" role="dialog" aria-label="Settings" hidden>
-      <h2>Settings</h2>
-      <div class="row"><span>Theme</span><div><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button><button data-theme-set="">Auto</button></div></div>
-      <div class="row"><span>Text size</span><div><button id="font-down" aria-label="Smaller text">A−</button><button id="font-up" aria-label="Larger text">A+</button></div></div>
-    </div>
+  <div class="area" id="area">
     <nav class="dock" aria-label="Dock">
-      <button id="dock-apps" title="Things to try" aria-label="Things to try" aria-expanded="false"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.7"/><circle cx="10" cy="4" r="1.7"/><circle cx="16" cy="4" r="1.7"/><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/><circle cx="4" cy="16" r="1.7"/><circle cx="10" cy="16" r="1.7"/><circle cx="16" cy="16" r="1.7"/></svg></button>
-      <button id="dock-term" class="term-btn" title="Terminal" aria-label="Terminal"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4-4 4M10 15h6"/></svg></button>
-      <button id="dock-settings" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6"/></svg></button>
-      <a id="dock-docs" href="https://github.com/ayazmirza54/unlinux#readme" target="_blank" rel="noopener" title="How it works" aria-label="How it works"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 5.5C8.5 4.2 6 3.8 3 4v11c3-.2 5.5.2 7 1.5 1.5-1.3 4-1.7 7-1.5V4c-3-.2-5.5.2-7 1.5zM10 5.5v11"/></svg></a>
+      <button id="dock-launcher" title="Apps (Ctrl+Shift+O)" aria-label="Apps"></button>
+      <button id="dock-terminal" class="on" title="Terminal" aria-label="Terminal"></button>
+      <button id="dock-settings" title="Settings" aria-label="Settings"></button>
+      <button id="dock-system" title="System" aria-label="System"></button>
+      <button id="dock-docs" title="Docs" aria-label="Docs"></button>
     </nav>
     <div class="credit">Layout after <a href="https://unkernel.dev/" target="_blank" rel="noopener">unkernel.dev</a></div>
   </div>
 </div>
+
+<div class="launcher" id="launcher" role="dialog" aria-label="Apps" hidden>
+  <div class="search">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3.5 3.5"/></svg>
+    <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search apps">
+  </div>
+  <div class="crumb" id="crumb"></div>
+  <div class="grid" id="grid" role="listbox" aria-label="Apps"></div>
+  <div class="lfoot">
+    <div class="what" id="what"></div>
+    <div class="keys">⏎ open · arrows select · esc close · <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>O</kbd> apps</div>
+  </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
 <script>
-// ---------- wallpaper: an original lake-and-forest scene, drawn once per resize ----------
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const svg = (s) => { const t = document.createElement("template"); t.innerHTML = s.trim(); return t.content.firstChild; };
+const isPhone = () => matchMedia("(max-width: 640px), (pointer: coarse)").matches;
+
+// ---------- icons ----------
+const G = {
+  terminal: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l4 4-4 4M10 15h6"/></svg>',
+  settings: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="2.6"/><path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6"/></svg>',
+  system: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M5.5 10.5h2.2l1.4-3.5 2 6 1.4-2.5h2"/></svg>',
+  docs: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 5.5C8.5 4.2 6 3.8 3 4v11c3-.2 5.5.2 7 1.5 1.5-1.3 4-1.7 7-1.5V4c-3-.2-5.5.2-7 1.5zM10 5.5v11"/></svg>',
+  launcher: '<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="4" cy="4" r="1.7"/><circle cx="10" cy="4" r="1.7"/><circle cx="16" cy="4" r="1.7"/><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/><circle cx="4" cy="16" r="1.7"/><circle cx="10" cy="16" r="1.7"/><circle cx="16" cy="16" r="1.7"/></svg>',
+  branch: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="8" r="1.8"/><path d="M6 6.8v6.4M14 9.8c0 3-8 2-8 3.4"/></svg>',
+  db: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="10" cy="5" rx="6" ry="2.3"/><path d="M4 5v10c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3V5M4 10c0 1.3 2.7 2.3 6 2.3s6-1 6-2.3"/></svg>',
+  dice: '<svg viewBox="0 0 20 20" fill="currentColor"><rect x="3" y="3" width="14" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="7" cy="7" r="1.3"/><circle cx="13" cy="13" r="1.3"/><circle cx="10" cy="10" r="1.3"/></svg>',
+  train: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5" y="3" width="10" height="11" rx="2"/><path d="M5 9h10M7.5 17l-2 1.5M12.5 17l2 1.5"/><circle cx="8" cy="11.5" r=".8" fill="currentColor"/><circle cx="12" cy="11.5" r=".8" fill="currentColor"/></svg>',
+};
+// app id -> [gradient from, to, glyph (svg key) or text]
+const LOOK = {
+  terminal: ["#3a4148", "#15191c", "@terminal"], settings: ["#5a6269", "#2b3136", "@settings"],
+  system: ["#4b5359", "#22282c", "@system"], docs: ["#515a61", "#262c30", "@docs"],
+  python: ["#3f7cc4", "#f2c94c", "Py"], lua: ["#2c2f8f", "#5156c9", "Lua"], perl: ["#4b2e83", "#7d5ab8", "Pl"],
+  quickjs: ["#e2b714", "#a77d00", "JS"], tcc: ["#4f6d8a", "#283a4c", "C"],
+  git: ["#e2583e", "#a8321f", "@branch"], vim: ["#2f9e44", "#16602a", "V"], nano: ["#1b8f8f", "#0c5656", "n"], jq: ["#5a6b7b", "#2f3a45", "jq"],
+  sqlite: ["#2f81c4", "#173f66", "@db"],
+  nethack: ["#9b2c2c", "#4b0f0f", "@"], bsdgames: ["#7a3fb8", "#3e1a66", "@dice"],
+  figlet: ["#e07a2e", "#a3441b", "Aa"], cmatrix: ["#0b3d1a", "#021208", "01"], sl: ["#5b6b7d", "#2b3440", "@train"],
+};
+function tile(id, extra = "") {
+  const [a, b, g] = LOOK[id] || ["#555", "#222", id[0].toUpperCase()];
+  const t = el("span", { className: "tile " + extra });
+  t.style.background = `linear-gradient(145deg, ${a}, ${b})`;
+  if (g.startsWith("@") && G[g.slice(1)]) t.append(svg(G[g.slice(1)])); else t.textContent = g;
+  if (id === "cmatrix") t.style.color = "#5dff7a";
+  return t;
+}
+for (const [id, g] of [["launcher", "launcher"], ["terminal", "terminal"], ["settings", "settings"], ["system", "system"], ["docs", "docs"]]) $("dock-" + id).append(svg(G[g]));
+
+// ---------- wallpaper: an original lake-and-forest scene ----------
 function paintWall() {
-  const c = document.getElementById("wall"), dpr = Math.min(devicePixelRatio || 1, 2);
-  const W = innerWidth, H = innerHeight;
+  const c = $("wall"), dpr = Math.min(devicePixelRatio || 1, 2), W = innerWidth, H = innerHeight;
   c.width = W * dpr; c.height = H * dpr;
   const g = c.getContext("2d"); g.scale(dpr, dpr);
   let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -181,16 +277,13 @@ function paintWall() {
   sky.addColorStop(0, "#3f6f82"); sky.addColorStop(.55, "#8fb7c2"); sky.addColorStop(1, "#cfe1e2");
   g.fillStyle = sky; g.fillRect(0, 0, W, H);
   const ridge = (base, amp, color, step) => {
-    g.beginPath(); g.moveTo(0, H);
-    let y = base;
+    g.beginPath(); g.moveTo(0, H); let y = base;
     for (let x = 0; x <= W + step; x += step) { y += (rnd() - .5) * amp; y = Math.min(Math.max(y, base - amp * 2), base + amp); g.lineTo(x, y); }
     g.lineTo(W, H); g.closePath(); g.fillStyle = color; g.fill();
   };
-  ridge(H * .40, 14, "#5f8796", 22);
-  ridge(H * .45, 10, "#3e6676", 16);
+  ridge(H * .40, 14, "#5f8796", 22); ridge(H * .45, 10, "#3e6676", 16);
   const lake = g.createLinearGradient(0, H * .47, 0, H * .62);
-  lake.addColorStop(0, "#a9c9cf"); lake.addColorStop(1, "#5d8a98");
-  g.fillStyle = lake; g.fillRect(0, H * .47, W, H * .2);
+  lake.addColorStop(0, "#a9c9cf"); lake.addColorStop(1, "#5d8a98"); g.fillStyle = lake; g.fillRect(0, H * .47, W, H * .2);
   const trees = (base, hMin, hMax, color, n) => {
     g.fillStyle = color;
     for (let i = 0; i < n; i++) {
@@ -201,10 +294,8 @@ function paintWall() {
       g.closePath(); g.fill();
     }
   };
-  g.fillStyle = "#2b4a45"; g.fillRect(0, H * .62, W, H);
-  trees(H * .64, 40, 90, "#2f5149", Math.round(W / 9));
-  g.fillStyle = "#1e3530"; g.fillRect(0, H * .78, W, H);
-  trees(H * .82, 90, 200, "#1d332e", Math.round(W / 14));
+  g.fillStyle = "#2b4a45"; g.fillRect(0, H * .62, W, H); trees(H * .64, 40, 90, "#2f5149", Math.round(W / 9));
+  g.fillStyle = "#1e3530"; g.fillRect(0, H * .78, W, H); trees(H * .82, 90, 200, "#1d332e", Math.round(W / 14));
   trees(H * 1.02, 160, 320, "#132420", Math.round(W / 22));
   const haze = g.createLinearGradient(0, 0, 0, H);
   haze.addColorStop(0, "rgba(255,255,255,0)"); haze.addColorStop(.5, "rgba(220,235,236,.18)"); haze.addColorStop(1, "rgba(0,0,0,.15)");
@@ -213,7 +304,7 @@ function paintWall() {
 paintWall();
 addEventListener("resize", () => { clearTimeout(paintWall.t); paintWall.t = setTimeout(paintWall, 120); });
 
-// ---------- theme ----------
+// ---------- theme and prefs ----------
 const root = document.documentElement;
 const dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
 const termTheme = () => dark()
@@ -225,53 +316,173 @@ let prefs = {};
 try { prefs = JSON.parse(localStorage.getItem("unlinux-prefs") || "{}"); } catch {}
 const savePrefs = () => { try { localStorage.setItem("unlinux-prefs", JSON.stringify(prefs)); } catch {} };
 if (prefs.theme) root.dataset.theme = prefs.theme;
+const applyTheme = () => { for (const t of terms.values()) t.term.options.theme = termTheme(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 
-// ---------- terminal ----------
-const term = new Terminal({
-  fontFamily: '"Geist Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: prefs.font || (innerWidth < 640 ? 13 : 14),
-  lineHeight: 1.2, cursorBlink: true, scrollback: 5000, allowTransparency: true, theme: termTheme(),
-});
-const fit = new FitAddon.FitAddon();
-term.loadAddon(fit);
-term.open(document.getElementById("term"));
-const refit = () => { try { fit.fit(); } catch {} };
-refit();
-new ResizeObserver(refit).observe(document.querySelector(".term-wrap"));
-document.fonts && document.fonts.ready.then(refit);
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { term.options.theme = termTheme(); });
+// ---------- windows ----------
+const area = $("area");
+const wins = {};
+let zTop = 10;
+function focusWin(id) {
+  const w = wins[id]; if (!w) return;
+  w.el.hidden = false; w.el.style.zIndex = ++zTop;
+  $("focus-icon").replaceChildren(svg(G[id] || G.terminal)); $("focus-icon").firstChild.setAttribute("aria-hidden", "true");
+  $("focus-name").textContent = w.title;
+  $("focus-sub").textContent = id === "terminal" ? (activeTerm() ? activeTerm().title : "") : "";
+  syncDock();
+  if (id === "terminal") { const t = activeTerm(); if (t) { t.fit(); t.term.focus(); } }
+}
+function syncDock() {
+  for (const id of ["terminal", "settings", "system", "docs"]) $("dock-" + id).dataset.open = wins[id] && !wins[id].el.hidden ? "1" : "0";
+}
+function makeWin(id, title, { w = 560, h = 420, strip, body, onClose }) {
+  const box = el("section", { className: "win", ariaLabel: title });
+  const n = Object.keys(wins).length;
+  const W = Math.min(w, area.clientWidth - 40), H = Math.min(h, area.clientHeight - 90);
+  box.style.width = W + "px"; box.style.height = H + "px";
+  box.style.left = Math.max(10, (area.clientWidth - W) / 2 + n * 26 - 40) + "px";
+  box.style.top = Math.max(8, (area.clientHeight - 70 - H) / 2 + n * 22 - 30) + "px";
+  const ctl = (cls, label, path, fn) => { const b = el("button", { className: "ctl " + cls, title: label, ariaLabel: label }); b.append(svg(`<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${path}</svg>`)); b.onclick = fn; return b; };
+  const s = el("div", { className: "strip" });
+  s.append(...strip, el("span", { className: "grow" }),
+    ctl("mm", "Minimize", '<path d="M2 6h8"/>', () => { box.hidden = true; syncDock(); }),
+    ctl("mm", "Maximize", '<rect x="2" y="2" width="8" height="8" rx="1"/>', () => { box.classList.toggle("max"); refitAll(); }),
+    ctl("", "Close", '<path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/>', () => { if (onClose && onClose() === false) return; box.remove(); delete wins[id]; syncDock(); }));
+  box.append(s, body);
+  box.addEventListener("pointerdown", () => { if (box.style.zIndex != zTop) focusWin(id); }, true);
+  let drag = null;
+  s.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button") || box.classList.contains("max") || isPhone()) return;
+    drag = { dx: e.clientX - box.offsetLeft, dy: e.clientY - box.offsetTop }; s.setPointerCapture(e.pointerId);
+  });
+  s.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    box.style.left = Math.max(-box.offsetWidth + 80, Math.min(e.clientX - drag.dx, area.clientWidth - 80)) + "px";
+    box.style.top = Math.max(0, Math.min(e.clientY - drag.dy, area.clientHeight - 40)) + "px";
+  });
+  s.addEventListener("pointerup", () => { drag = null; });
+  s.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) { box.classList.toggle("max"); refitAll(); } });
+  area.append(box);
+  wins[id] = { el: box, title };
+  focusWin(id);
+  return box;
+}
 
 // ---------- kernel ----------
 const ROOTFS = ["alpine-minirootfs-aarch64.tar.gz", "alpine-minirootfs-aarch64.tar.gz.b64.txt"];
-let w = null, tar = null, timer = 0, halted = false, busy = false;
-const enc = new TextEncoder();
+let w = null, tar = null, timer = 0, halted = false, busy = false, bootAt = 0;
+const enc = new TextEncoder(), dec = new TextDecoder();
 const put = (b) => { const p = w.un_alloc(b.length); new Uint8Array(w.memory.buffer, p, b.length).set(b); return p; };
-const drain = () => { const n = w.un_take_output(); if (n) term.write(new Uint8Array(w.memory.buffer, w.un_out_ptr(), n).slice()); };
+const outBytes = (n) => new Uint8Array(w.memory.buffer, w.un_out_ptr(), n).slice();
 const kick = (ms = 0) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
-const send = (s) => { if (!w || halted) return; const b = enc.encode(s); w.un_input(put(b), b.length); kick(); };
 
+// terminals: tty number -> { term, fit, tab, pane, title }
+const terms = new Map();
+let active = null;
+const activeTerm = () => terms.get(active);
+const refitAll = () => { const t = activeTerm(); if (t) t.fit(); };
+
+function drainAll() {
+  for (const [n, t] of terms) { if (t.tty == null) continue; const k = w.un_take_output(n); if (k) t.term.write(outBytes(k)); }
+}
 function tick() {
-  if (halted) return;
+  if (halted || !w) return;
   const t0 = performance.now();
   let s;
-  do { s = w.un_run(3000000); drain(); } while (s === 0 && performance.now() - t0 < 14);
+  do { s = w.un_run(3000000); drainAll(); } while (s === 0 && performance.now() - t0 < 14);
   busy = s === 0;
   if (s >= 2) {
     halted = true;
-    term.write(`\r\n\x1b[2m[  machine halted, exit code ${s - 2}. Press Enter to boot again  ]\x1b[0m\r\n`);
-  } else if (s === 0) kick(0);
-  else { const t = w.un_next_timer(); if (t >= 0) kick(Math.min(t, 1000)); }
+    for (const n of [...terms.keys()]) if (n !== 0) closeTab(n, true);
+    const con = terms.get(0);
+    if (con) con.term.write(`\r\n\x1b[2m[  machine halted, exit code ${s - 2}. Press Enter to boot again  ]\x1b[0m\r\n`);
+    return;
+  }
+  for (const [n, t] of [...terms]) if (n !== 0 && t.tty != null && !w.un_tty_alive(n)) closeTab(n, true);
+  if (s === 0) kick(0); else { const nt = w.un_next_timer(); if (nt >= 0) kick(Math.min(nt, 1000)); }
 }
 
-// systemd-style boot log
+function ensureTerminalWindow() {
+  if (wins.terminal) { focusWin("terminal"); return; }
+  const tabs = el("div", { className: "tabs", role: "tablist" });
+  const plus = el("button", { className: "ctl", title: "New shell", ariaLabel: "New shell" });
+  plus.append(svg('<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>'));
+  plus.onclick = () => openShell();
+  const icon = svg(G.terminal); icon.setAttribute("aria-hidden", "true");
+  makeWin("terminal", "Terminal", { w: 1066, h: 700, strip: [icon, tabs, plus], body: el("div", { className: "panes" }),
+    onClose: () => { wins.terminal.el.hidden = true; syncDock(); return false; } });
+  const box = wins.terminal.el;
+  if (!isPhone()) { box.style.left = Math.max(10, (area.clientWidth - box.offsetWidth) / 2) + "px"; box.style.top = Math.max(8, area.clientHeight * .04) + "px"; }
+  new ResizeObserver(refitAll).observe(box);
+}
+
+function newPane(key, title) {
+  ensureTerminalWindow();
+  const box = wins.terminal.el;
+  const term = new Terminal({ fontFamily: '"Geist Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: prefs.font || (innerWidth < 640 ? 13 : 14),
+    lineHeight: 1.2, cursorBlink: true, scrollback: 5000, allowTransparency: true, theme: termTheme() });
+  const fitter = new FitAddon.FitAddon(); term.loadAddon(fitter);
+  const host = el("div"), pane = el("div", { className: "pane" }, host);
+  box.querySelector(".panes").append(pane);
+  term.open(host);
+  const tab = el("button", { className: "tab" + (key === 0 ? " con" : ""), role: "tab" }, el("span", { textContent: title }));
+  if (key !== 0) {
+    const x = el("span", { className: "x", title: "Close tab", role: "button", ariaLabel: "Close " + title });
+    x.append(svg('<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2l6 6M8 2l-6 6"/></svg>'));
+    x.onclick = (e) => { e.stopPropagation(); closeTab(t.tty ?? key, false); };
+    tab.append(x);
+  }
+  tab.onclick = () => activate(t.tty ?? key);
+  box.querySelector(".tabs").append(tab);
+  const t = { term, tab, pane, title, tty: null, key, fit: () => { try { fitter.fit(); } catch {} } };
+  term.attachCustomKeyEventHandler((e) => {
+    // the document-level handler opens the launcher; xterm just must not consume the key
+    if (e.ctrlKey && e.shiftKey && (e.key === "O" || e.key === "o")) return false;
+    return true;
+  });
+  term.onData((d) => {
+    if (t.tty == null || !w) return;
+    if (halted) { if (t.tty === 0 && d.includes("\r")) reboot(); return; }
+    const b = enc.encode(d); w.un_input(t.tty, put(b), b.length); kick();
+  });
+  term.onResize(({ cols, rows }) => { if (t.tty != null && w && !halted) { w.un_resize(t.tty, cols, rows); kick(); } });
+  return t;
+}
+function attach(t, tty) { t.tty = tty; terms.delete(t.key); terms.set(tty, t); activate(tty); }
+function activate(n) {
+  active = n;
+  for (const [k, t] of terms) { const on = k === n; t.pane.hidden = !on; t.tab.setAttribute("aria-selected", String(on)); }
+  focusWin("terminal");
+}
+function closeTab(n, ended) {
+  const t = terms.get(n); if (!t || n === 0) return;
+  if (!ended && w && t.tty != null && !halted) { w.un_hangup(n); kick(); }
+  t.term.dispose(); t.pane.remove(); t.tab.remove(); terms.delete(n);
+  if (active === n) activate([...terms.keys()].pop() ?? 0);
+}
+function spawn(t, cmd) {
+  const b = enc.encode(cmd || "");
+  const n = w.un_spawn(t.term.cols, t.term.rows, put(b), b.length);
+  if (n < 0) { t.term.write("\x1b[31mCould not start a shell.\x1b[0m\r\n"); return; }
+  attach(t, n); kick();
+}
+let pending = 1000;
+function openShell() {
+  if (!w || halted) return;
+  const t = newPane(pending++, "sh");
+  terms.set(t.key, t);
+  t.fit();
+  spawn(t, "");
+}
+
+// ---------- boot log ----------
 const MiB = (n) => (n / 1048576).toFixed(1) + " MiB";
 const ms = (t) => t < 1000 ? `${Math.round(t)} ms` : `${(t / 1000).toFixed(2)} s`;
-const ok = (msg, t) => term.write(`\r\x1b[K[  \x1b[32mOK\x1b[0m  ] ${msg}${t == null ? "" : ` \x1b[2m(${ms(t)})\x1b[0m`}\r\n`);
-// progress lines are rewritten in place, so they must never wrap
-const doing = (msg) => term.write(`\r\x1b[K[ \x1b[2m....\x1b[0m ] ${msg.length > term.cols - 11 ? msg.slice(0, term.cols - 12) + "…" : msg}`);
-const fail = (msg) => term.write(`\r\x1b[K[\x1b[31mFAILED\x1b[0m] ${msg}\r\n`);
-async function step(msg, fn) { const t = performance.now(); doing(msg); const r = await fn(); return [r, performance.now() - t]; }
-
-async function download(url, label) {
+const fitLine = (term, s) => s.length > term.cols - 11 ? s.slice(0, term.cols - 12) + "…" : s;
+const ok = (term, msg, t) => term.write(`\r\x1b[K[  \x1b[32mOK\x1b[0m  ] ${msg}${t == null ? "" : ` \x1b[2m(${ms(t)})\x1b[0m`}\r\n`);
+const doing = (term, msg) => term.write(`\r\x1b[K[ \x1b[2m....\x1b[0m ] ${fitLine(term, msg)}`);
+const fail = (term, msg) => term.write(`\r\x1b[K[\x1b[31mFAILED\x1b[0m] ${msg}\r\n`);
+async function download(term, url, label) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   const total = +r.headers.get("content-length") || 0;
@@ -279,171 +490,265 @@ async function download(url, label) {
   for (;;) {
     const { done, value } = await reader.read(); if (done) break;
     chunks.push(value); got += value.length;
-    doing(`${label} ${MiB(got)}${total ? " / " + MiB(total) : ""}`);
+    doing(term, `${label} ${MiB(got)}${total ? " / " + MiB(total) : ""}`);
   }
   return new Blob(chunks);
 }
-
+async function gunzip(blob) {
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  // some hosts send .gz with Content-Encoding: gzip, so it may arrive already unpacked
+  return head[0] === 0x1f && head[1] === 0x8b
+    ? new Uint8Array(await new Response(blob.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+    : new Uint8Array(await blob.arrayBuffer());
+}
 // An original pixel mascot (a little aarch64 chip), drawn with half blocks.
-const MASCOT = [
-  "..p.p.p.p..",
-  ".ccccccccc.",
-  "pccccccccep",
-  ".cdcccccdc.",
-  "pcdcccccdcp",
-  ".ccrcccrcc.",
-  "pcccmmmcccp",
-  ".ccccccccc.",
-  "..p.p.p.p..",
-  "...........",
-];
-const PIX = { p: [150, 160, 168], c: [242, 166, 90], e: [255, 214, 160], d: [40, 34, 30], r: [236, 120, 110], m: [120, 60, 40] };
+const MASCOT = ["..p.p.p.p..", ".ccccccccc.", "pccccccccep", ".cdcccccdc.", "pcdcccccdcp", ".ccrcccrcc.", "pcccmmmcccp", ".ccccccccc.", "..p.p.p.p..", "..........."];
+const PIX = { p: "150;160;168", c: "242;166;90", e: "255;214;160", d: "40;34;30", r: "236;120;110", m: "120;60;40" };
 function mascotLines() {
   const out = [];
   for (let y = 0; y < MASCOT.length; y += 2) {
     let line = "";
     for (let x = 0; x < MASCOT[y].length; x++) {
       const a = PIX[MASCOT[y][x]], b = PIX[MASCOT[y + 1][x]];
-      if (a && b) line += `\x1b[38;2;${a}m\x1b[48;2;${b}m▀\x1b[0m`;
-      else if (a) line += `\x1b[38;2;${a}m▀\x1b[0m`;
-      else if (b) line += `\x1b[38;2;${b}m▄\x1b[0m`;
-      else line += " ";
+      line += a && b ? `\x1b[38;2;${a}m\x1b[48;2;${b}m▀\x1b[0m` : a ? `\x1b[38;2;${a}m▀\x1b[0m` : b ? `\x1b[38;2;${b}m▄\x1b[0m` : " ";
     }
-    out.push(line.replaceAll(",", ";"));
+    out.push(line);
   }
   return out;
 }
 
-function boot() {
-  halted = false;
-  if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("the kernel could not start /bin/sh");
-  kick();
-}
-
 async function start() {
+  const con = newPane(0, "con");
+  terms.set(0, con);
+  con.fit();
+  const term = con.term;
   const t0 = performance.now();
   term.write("\x1b[1munlinux\x1b[0m \x1b[2m· Linux userland on WebAssembly\x1b[0m\r\n\r\n");
   try {
-    let [, t] = await step("Checking browser features", async () => {
-      if (!("WebAssembly" in window) || !("DecompressionStream" in window)) throw new Error("this browser lacks WebAssembly or DecompressionStream");
-    });
-    ok("Checked browser features", t);
-    const t1 = performance.now();
-    const wasm = await (await download("unlinux.wasm", "Downloading unlinux.wasm")).arrayBuffer();
-    ok(`Downloaded unlinux.wasm, ${MiB(wasm.byteLength)}`, performance.now() - t1);
-    let inst; [inst, t] = await step("Compiling the kernel", () => WebAssembly.instantiate(wasm, { env: { now_ms: () => performance.timeOrigin + performance.now() } }));
+    if (!("WebAssembly" in window) || !("DecompressionStream" in window)) throw new Error("this browser lacks WebAssembly or DecompressionStream");
+    ok(term, "Checked browser features", performance.now() - t0);
+    let t = performance.now();
+    const wasm = await (await download(term, "unlinux.wasm", "Downloading unlinux.wasm")).arrayBuffer();
+    ok(term, `Downloaded unlinux.wasm, ${MiB(wasm.byteLength)}`, performance.now() - t);
+    t = performance.now(); doing(term, "Compiling the kernel");
+    const inst = await WebAssembly.instantiate(wasm, { env: { now_ms: () => performance.timeOrigin + performance.now() } });
     w = inst.instance.exports;
-    ok("Compiled the kernel", t);
-    const t2 = performance.now();
+    ok(term, "Compiled the kernel", performance.now() - t);
+    t = performance.now();
     let gz;
-    try { gz = await download(ROOTFS[0], "Downloading the Alpine rootfs"); } catch {
-      const b64 = (await (await download(ROOTFS[1], "Downloading the Alpine rootfs")).text()).trim();
+    try { gz = await download(term, ROOTFS[0], "Downloading the Alpine rootfs"); } catch {
+      const b64 = (await (await download(term, ROOTFS[1], "Downloading the Alpine rootfs")).text()).trim();
       const bin = atob(b64); const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       gz = new Blob([bytes]);
     }
-    ok(`Downloaded the Alpine rootfs, ${MiB(gz.size)}`, performance.now() - t2);
-    [tar, t] = await step("Unpacking the rootfs", async () => {
-      const head = new Uint8Array(await gz.slice(0, 2).arrayBuffer());
-      // some hosts send .gz with Content-Encoding: gzip, so it may arrive already unpacked
-      return head[0] === 0x1f && head[1] === 0x8b
-        ? new Uint8Array(await new Response(gz.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
-        : new Uint8Array(await gz.arrayBuffer());
-    });
-    ok(`Unpacked the rootfs, ${MiB(tar.length)}`, t);
-    [, t] = await step("Starting the kernel", async () => w.un_boot(put(tar), tar.length, term.cols, term.rows) === 0 || Promise.reject(new Error("the kernel could not start /bin/sh")));
-    ok("Started the kernel", t);
-    ok(`Allocated ${MiB(w.memory.buffer.byteLength)} of memory`);
-    ok("Started Alpine Linux 3.22");
+    ok(term, `Downloaded the Alpine rootfs, ${MiB(gz.size)}`, performance.now() - t);
+    t = performance.now(); doing(term, "Unpacking the rootfs");
+    tar = await gunzip(gz);
+    ok(term, `Unpacked the rootfs, ${MiB(tar.length)}`, performance.now() - t);
+    t = performance.now(); doing(term, "Starting the kernel");
+    if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("the kernel could not start /bin/sh");
+    con.tty = 0; bootAt = performance.now();
+    ok(term, "Started the kernel", performance.now() - t);
+    ok(term, `Allocated ${MiB(w.memory.buffer.byteLength)} of memory`);
+    ok(term, "Started Alpine Linux 3.22");
     const m = mascotLines();
-    const info = ["", `\x1b[2mBooted in\x1b[0m \x1b[1m${(Math.max(performance.now() - t0, 1) / 1000).toFixed(2)} s\x1b[0m \x1b[2mon 1 CPU\x1b[0m`,
-      `\x1b[2mSource   \x1b[0m github.com/ayazmirza54/unlinux`, `\x1b[2mTry      \x1b[0m the \x1b[1m⠿\x1b[0m button in the dock`, ""];
-    term.write("\r\n" + (term.cols >= 64
-      ? m.map((l, i) => ` ${l}   ${info[i] || ""}`)
-      : [...m.map((l) => ` ${l}`), ...info.filter(Boolean)]).join("\r\n") + "\r\n\r\n");
+    const info = ["", `\x1b[2mBooted in\x1b[0m \x1b[1m${((performance.now() - t0) / 1000).toFixed(2)} s\x1b[0m \x1b[2mon 1 CPU\x1b[0m`,
+      `\x1b[2mSource   \x1b[0m github.com/ayazmirza54/unlinux`, `\x1b[2mApps     \x1b[0m press \x1b[1mCtrl-Shift-O\x1b[0m`, ""];
+    term.write("\r\n" + (term.cols >= 64 ? m.map((l, i) => ` ${l}   ${info[i] || ""}`) : [...m.map((l) => ` ${l}`), ...info.filter(Boolean)]).join("\r\n") + "\r\n\r\n");
     term.write("Welcome to Alpine Linux 3.22 on unlinux (aarch64)\r\n");
     kick();
-    term.focus();
-  } catch (e) {
-    fail(e.message);
-    console.error(e);
-  }
+    if (!isPhone()) term.focus();
+  } catch (e) { fail(term, e.message); console.error(e); }
 }
-start();
+function reboot() {
+  halted = false;
+  const con = terms.get(0);
+  con.term.write("\r\n");
+  installed.clear();
+  w.un_boot(put(tar), tar.length, con.term.cols, con.term.rows); bootAt = performance.now();
+  kick();
+}
 
-term.onData((d) => {
-  if (!w || !tar) return;
-  if (halted) { if (d.includes("\r")) { term.write("\r\n"); boot(); } return; }
-  send(d);
+// ---------- apps ----------
+let APPS = [];
+const installed = new Set();
+const BUILTIN = [
+  { id: "terminal", name: "Terminal", about: "A new shell in the terminal", open: () => openShell() },
+  { id: "settings", name: "Settings", about: "Theme and text size", open: () => openSettings() },
+  { id: "system", name: "System", about: "Processes, memory and the kernel", open: () => openSystem() },
+  { id: "docs", name: "Docs", about: "How unlinux works", open: () => openDocs() },
+];
+const CATS = ["Runtimes", "Tools", "Databases", "Games", "Fun"];
+fetch("apps.json").then((r) => r.ok ? r.json() : []).then((a) => { APPS = a; }).catch(() => {});
+
+async function launch(app) {
+  closeLauncher();
+  if (!w || halted) return;
+  const t = newPane(pending++, app.id);
+  terms.set(t.key, t);
+  t.fit();
+  if (!installed.has(app.id)) {
+    const t0 = performance.now();
+    try {
+      const gz = await download(t.term, `apps/${app.id}.tar.gz`, `Downloading ${app.name}`);
+      doing(t.term, `Installing ${app.name}`);
+      const bytes = await gunzip(gz);
+      w.un_add_tar(put(bytes), bytes.length);
+      installed.add(app.id);
+      ok(t.term, `Installed ${app.name}, ${MiB(bytes.length)}`, performance.now() - t0);
+    } catch (e) { fail(t.term, `${app.name}: ${e.message}`); return; }
+  }
+  spawn(t, app.run);
+}
+
+// ---------- launcher ----------
+let folder = null, sel = 0, items = [];
+function folderItem(cat) {
+  const apps = APPS.filter((a) => a.category === cat);
+  return { id: "cat:" + cat, name: cat, folder: cat, about: apps.map((a) => a.name).join(" · "), apps };
+}
+function renderLauncher() {
+  const q = $("search").value.trim().toLowerCase();
+  if (q) {
+    items = [...BUILTIN, ...APPS].filter((a) => (a.name + " " + a.about + " " + (a.category || "")).toLowerCase().includes(q));
+    $("crumb").replaceChildren();
+  } else if (folder) {
+    items = APPS.filter((a) => a.category === folder);
+    const back = el("button", { textContent: "‹ All apps" }); back.onclick = () => { folder = null; sel = 0; renderLauncher(); };
+    $("crumb").replaceChildren(back, el("b", { textContent: folder }));
+  } else {
+    items = [...BUILTIN, ...CATS.map(folderItem).filter((f) => f.apps.length)];
+    $("crumb").replaceChildren();
+  }
+  sel = Math.min(sel, Math.max(items.length - 1, 0));
+  const grid = $("grid");
+  grid.replaceChildren(...items.map((it, i) => {
+    const b = el("button", { className: "item", role: "option" });
+    b.setAttribute("aria-selected", String(i === sel));
+    const ico = el("span", { className: "ico" + (it.folder ? " folder" : "") });
+    if (it.folder) { const [a, b2, c] = it.apps; ico.append(tile((c || a).id, "b1"), tile((b2 || a).id, "b2"), tile(a.id)); }
+    else ico.append(tile(it.id));
+    b.append(ico, el("span", { className: "label", textContent: it.name }));
+    if (installed.has(it.id)) b.append(el("span", { className: "badge", textContent: "installed" }));
+    b.onclick = () => openItem(it);
+    b.onmouseenter = () => { sel = i; markSel(); };
+    return b;
+  }));
+  if (!items.length) grid.append(el("div", { className: "empty", textContent: "No apps match. Every app here runs in the terminal." }));
+  markSel();
+}
+function markSel() {
+  [...$("grid").children].forEach((b, i) => b.setAttribute && b.setAttribute("aria-selected", String(i === sel)));
+  $("what").textContent = items[sel] ? items[sel].about : "";
+}
+function openItem(it) {
+  if (it.folder) { folder = it.folder; sel = 0; $("search").value = ""; renderLauncher(); return; }
+  if (it.open) { closeLauncher(); it.open(); return; }
+  launch(it);
+}
+function openLauncher() { folder = null; sel = 0; $("search").value = ""; $("launcher").hidden = false; renderLauncher(); if (!isPhone()) $("search").focus(); }
+function closeLauncher() { $("launcher").hidden = true; const t = activeTerm(); if (t && wins.terminal && !wins.terminal.el.hidden && !isPhone()) t.term.focus(); }
+$("search").addEventListener("input", () => { sel = 0; renderLauncher(); });
+$("launcher").addEventListener("pointerdown", (e) => { if (e.target === $("launcher") || e.target === $("grid")) closeLauncher(); });
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey && e.shiftKey && (e.key === "O" || e.key === "o")) { e.preventDefault(); $("launcher").hidden ? openLauncher() : closeLauncher(); return; }
+  if ($("launcher").hidden) return;
+  const cols = getComputedStyle($("grid")).gridTemplateColumns.split(" ").length;
+  const mv = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[e.key];
+  if (mv) { e.preventDefault(); sel = Math.max(0, Math.min(items.length - 1, sel + mv)); markSel(); $("grid").children[sel]?.scrollIntoView({ block: "nearest" }); }
+  else if (e.key === "Enter" && items[sel]) { e.preventDefault(); openItem(items[sel]); }
+  else if (e.key === "Escape") { e.preventDefault(); if (folder && !$("search").value) { folder = null; sel = 0; renderLauncher(); } else closeLauncher(); }
+  else if (e.key === "Backspace" && folder && !$("search").value) { folder = null; sel = 0; renderLauncher(); }
 });
-term.onResize(({ cols, rows }) => { if (w && tar && !halted) { w.un_resize(cols, rows); kick(); } });
 
-// ---------- status bar ----------
+// ---------- settings / system / docs ----------
+function openSettings() {
+  if (wins.settings) return focusWin("settings");
+  const themeRow = el("div");
+  for (const [v, label] of [["light", "Light"], ["dark", "Dark"], ["", "Auto"]]) {
+    const b = el("button", { textContent: label }); b.dataset.v = v;
+    b.onclick = () => { if (v) root.dataset.theme = v; else delete root.dataset.theme; prefs.theme = v; savePrefs(); applyTheme(); mark(); };
+    themeRow.append(b);
+  }
+  const mark = () => [...themeRow.children].forEach((b) => b.setAttribute("aria-pressed", String((root.dataset.theme || "") === b.dataset.v)));
+  mark();
+  const size = el("b", { textContent: "" });
+  const setFont = (d) => { prefs.font = Math.max(10, Math.min(22, (prefs.font || 14) + d)); savePrefs(); for (const t of terms.values()) t.term.options.fontSize = prefs.font; refitAll(); size.textContent = prefs.font + " px"; };
+  size.textContent = (prefs.font || 14) + " px";
+  const fontRow = el("div", {}, el("button", { textContent: "A−", ariaLabel: "Smaller text", onclick: () => setFont(-1) }), size, el("button", { textContent: "A+", ariaLabel: "Larger text", onclick: () => setFont(1) }));
+  size.style.alignSelf = "center"; size.style.padding = "0 6px"; size.style.fontWeight = "500";
+  const body = el("div", { className: "content" },
+    el("div", { className: "set-row" }, el("span", { textContent: "Theme" }), themeRow),
+    el("div", { className: "set-row" }, el("span", { textContent: "Terminal text" }), fontRow),
+    el("div", { className: "set-row" }, el("span", { textContent: "Machine" }), el("div", {}, el("button", { textContent: "Reboot", onclick: () => { if (w && tar) { for (const n of [...terms.keys()]) closeTab(n, true); reboot(); focusWin("terminal"); } } }))));
+  const icon = svg(G.settings); icon.setAttribute("aria-hidden", "true");
+  makeWin("settings", "Settings", { w: 420, h: 250, strip: [icon, el("span", { className: "title", textContent: "Settings" })], body });
+}
+function openSystem() {
+  if (wins.system) return focusWin("system");
+  const stats = el("div", { className: "stats" });
+  const tbody = el("tbody");
+  const table = el("table", { className: "ps" }, el("thead", {}, el("tr", {}, ...["PID", "PPID", "TTY", "State", "Memory", "Command", ""].map((h) => el("th", { textContent: h })))), tbody);
+  const body = el("div", { className: "content" }, stats, el("div", { className: "ps-wrap" }, table));
+  const icon = svg(G.system); icon.setAttribute("aria-hidden", "true");
+  makeWin("system", "System", { w: 720, h: 440, strip: [icon, el("span", { className: "title", textContent: "System" })], body });
+  const stat = (k, v) => el("div", { className: "stat" }, el("small", { textContent: k }), el("b", { textContent: v }));
+  const refresh = () => {
+    if (!wins.system) return clearInterval(iv);
+    if (wins.system.el.hidden || !w || !bootAt) return;
+    const ps = JSON.parse(dec.decode(outBytes(w.un_ps())));
+    const up = Math.floor((performance.now() - bootAt) / 1000);
+    stats.replaceChildren(stat("Processes", ps.length), stat("Guest memory", (ps.reduce((s, p) => s + p.kb, 0) / 1024).toFixed(1) + " MiB"),
+      stat("Wasm memory", MiB(w.memory.buffer.byteLength)), stat("Uptime", `${Math.floor(up / 60)}m ${up % 60}s`), stat("CPU", busy ? "running" : "idle"));
+    tbody.replaceChildren(...ps.map((p) => {
+      const kill = el("button", { textContent: "Kill", title: `Send SIGKILL to ${p.pid}` });
+      kill.onclick = () => { w.un_kill(p.pid, 9); kick(); setTimeout(refresh, 60); };
+      return el("tr", {}, ...[p.pid, p.ppid, p.tty == null ? "?" : p.tty === 0 ? "con" : "tty" + p.tty, p.state, p.kb + " KiB"].map((v) => el("td", { textContent: v })),
+        el("td", { className: "cmd", textContent: p.cmd }), el("td", {}, p.pid === 1 ? "" : kill));
+    }));
+  };
+  const iv = setInterval(refresh, 1000); refresh();
+}
+function openDocs() {
+  if (wins.docs) return focusWin("docs");
+  const body = el("div", { className: "content docs" });
+  body.innerHTML = `
+    <h2>What this is</h2>
+    <p>unlinux runs Alpine Linux's real aarch64 (arm64) programs in your browser. Nothing runs on a server.</p>
+    <h2>How it works</h2>
+    <ul>
+      <li><b>CPU:</b> an ARMv8 interpreter written in Rust, compiled to WebAssembly. Integer, floating point and NEON.</li>
+      <li><b>Kernel:</b> a small Linux-compatible kernel, also Rust, that serves the programs' system calls: processes with fork and exec, pipes, signals, terminals with job control, and a file system in memory.</li>
+      <li><b>Apps:</b> each app in the launcher is a set of Alpine packages, with dependencies, packed at build time. Opening it unpacks it into the file system and starts it in a new tab.</li>
+    </ul>
+    <h2>Limits</h2>
+    <ul>
+      <li>No network, no threads, and no graphics yet, so apps are terminal apps.</li>
+      <li>Files live in memory and are gone when you reload.</li>
+      <li>It interprets every instruction, so heavy computation is slow.</li>
+    </ul>
+    <h2>Keys</h2>
+    <p><code>Ctrl-Shift-O</code> opens apps. In the launcher: arrows to select, <code>Enter</code> to open, <code>Esc</code> to close.</p>
+    <p><a href="https://github.com/ayazmirza54/unlinux#readme" target="_blank" rel="noopener">Source and README</a> · Layout after <a href="https://unkernel.dev/" target="_blank" rel="noopener">unkernel.dev</a></p>`;
+  const icon = svg(G.docs); icon.setAttribute("aria-hidden", "true");
+  makeWin("docs", "Docs", { w: 600, h: 480, strip: [icon, el("span", { className: "title", textContent: "Docs" })], body });
+}
+
+// ---------- dock and status ----------
+$("dock-launcher").onclick = () => $("launcher").hidden ? openLauncher() : closeLauncher();
+$("dock-terminal").onclick = () => { ensureTerminalWindow(); activate(active ?? 0); };
+$("dock-settings").onclick = openSettings;
+$("dock-system").onclick = openSystem;
+$("dock-docs").onclick = openDocs;
 setInterval(() => {
-  const cpu = document.getElementById("cpu");
+  const cpu = $("cpu");
   cpu.dataset.busy = busy ? "1" : "0";
   cpu.dataset.tip = !w ? "CPU: starting" : halted ? "CPU: halted" : busy ? "CPU: aarch64, running" : "CPU: aarch64, idle";
-  if (w) document.getElementById("mem").dataset.tip = `Memory: ${MiB(w.memory.buffer.byteLength)} of WebAssembly memory`;
+  if (w) $("mem").dataset.tip = `Memory: ${MiB(w.memory.buffer.byteLength)} of WebAssembly memory`;
 }, 500);
 
-// ---------- window manager ----------
-const win = document.getElementById("win");
-document.getElementById("max").onclick = () => { win.classList.toggle("max"); win.style.left = win.style.top = ""; };
-document.getElementById("min").onclick = () => { win.hidden = true; };
-document.getElementById("dock-term").onclick = () => { win.hidden = false; closePops(); refit(); term.focus(); };
-let drag = null;
-document.getElementById("strip").addEventListener("pointerdown", (e) => {
-  if (e.target.closest("button") || win.classList.contains("max") || matchMedia("(max-width: 640px), (pointer: coarse)").matches) return;
-  const r = win.getBoundingClientRect(), a = win.parentElement.getBoundingClientRect();
-  drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, a };
-  win.style.transform = "none"; win.style.left = r.left - a.left + "px"; win.style.top = r.top - a.top + "px";
-  e.currentTarget.setPointerCapture(e.pointerId);
-});
-document.getElementById("strip").addEventListener("pointermove", (e) => {
-  if (!drag) return;
-  win.style.left = Math.max(-win.offsetWidth + 80, Math.min(e.clientX - drag.a.left - drag.dx, drag.a.width - 80)) + "px";
-  win.style.top = Math.max(0, Math.min(e.clientY - drag.a.top - drag.dy, drag.a.height - 40)) + "px";
-});
-document.getElementById("strip").addEventListener("pointerup", () => { drag = null; });
-document.getElementById("strip").addEventListener("dblclick", (e) => { if (!e.target.closest("button")) document.getElementById("max").click(); });
-
-// ---------- dock popovers ----------
-const pops = { "dock-apps": "pop-apps", "dock-settings": "pop-settings" };
-function closePops() { for (const [b, p] of Object.entries(pops)) { document.getElementById(p).hidden = true; document.getElementById(b).setAttribute("aria-expanded", "false"); } }
-for (const [b, p] of Object.entries(pops)) document.getElementById(b).onclick = (e) => {
-  e.stopPropagation();
-  const open = document.getElementById(p).hidden;
-  closePops();
-  document.getElementById(p).hidden = !open;
-  document.getElementById(b).setAttribute("aria-expanded", String(open));
-};
-document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".pop, .dock")) closePops(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePops(); });
-const TRY = [
-  ["uname -a", "the kernel you're on"],
-  ["cat /etc/os-release", "which distro"],
-  ["ls -la /bin | head -20", "busybox applets"],
-  ["vi hello.txt", "edit a file; :wq saves"],
-  ["seq 1 10 | awk '{s+=$1} END {print s}'", "pipes and awk"],
-  ["sleep 3 & jobs", "background jobs"],
-  ["for i in 1 2 3; do echo $i; sleep 1; done", "a shell loop"],
-];
-for (const [cmd, what] of TRY) {
-  const b = document.createElement("button");
-  b.textContent = cmd;
-  const s = document.createElement("span"); s.textContent = what; b.append(s);
-  b.onclick = () => { closePops(); win.hidden = false; send(cmd + "\r"); term.focus(); };
-  document.getElementById("cmds").append(b);
-}
-const markTheme = () => document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String((root.dataset.theme || "") === b.dataset.themeSet)));
-document.querySelectorAll("[data-theme-set]").forEach((b) => b.onclick = () => {
-  if (b.dataset.themeSet) root.dataset.theme = b.dataset.themeSet; else delete root.dataset.theme;
-  prefs.theme = b.dataset.themeSet; savePrefs(); term.options.theme = termTheme(); markTheme();
-});
-markTheme();
-const setFont = (d) => { term.options.fontSize = Math.max(10, Math.min(22, term.options.fontSize + d)); prefs.font = term.options.fontSize; savePrefs(); refit(); };
-document.getElementById("font-down").onclick = () => setFont(-1);
-document.getElementById("font-up").onclick = () => setFont(1);
+start();
 </script>
 </body>
 </html>

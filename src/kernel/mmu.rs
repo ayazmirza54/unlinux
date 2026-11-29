@@ -36,15 +36,22 @@ impl Mm {
         }
         flush();
     }
+    pub fn pages_len(&self) -> usize {
+        self.pages.len()
+    }
     pub fn mapped(&self, a: u64, len: u64) -> bool {
         (a / PAGE..page_up(a + len) / PAGE).all(|v| self.pages.contains_key(&v))
     }
     /// Writes into this (not necessarily current) address space, mapping as needed.
     pub fn write(&mut self, a: u64, data: &[u8]) {
         self.map(a, data.len() as u64);
-        for (k, b) in data.iter().enumerate() {
-            let x = a + k as u64;
-            self.pages.get_mut(&(x / PAGE)).unwrap()[(x % PAGE) as usize] = *b;
+        let mut done = 0;
+        while done < data.len() {
+            let x = a + done as u64;
+            let off = (x % PAGE) as usize;
+            let n = (PAGE as usize - off).min(data.len() - done);
+            self.pages.get_mut(&(x / PAGE)).unwrap()[off..off + n].copy_from_slice(&data[done..done + n]);
+            done += n;
         }
     }
     /// Moves pages [old, old+len) to `new` (mremap).
@@ -144,9 +151,7 @@ pub fn st<T>(a: u64, v: T) {
 }
 
 pub fn zero(a: u64, len: usize) {
-    for k in 0..len as u64 {
-        st(a + k, 0u8);
-    }
+    copy(a, len, |p, _, n| unsafe { std::ptr::write_bytes(p, 0, n) });
 }
 
 /// Single-threaded guests: a plain compare-and-swap is atomic.
@@ -168,13 +173,28 @@ pub fn cas(a: u64, size: u32, old: u64, new: u64) -> u64 {
     cur
 }
 
+/// Copies between guest memory and `buf`, a page at a time. Stops at a fault.
+fn copy(a: u64, len: usize, mut f: impl FnMut(*mut u8, usize, usize)) {
+    let mut done = 0;
+    while done < len {
+        let x = a + done as u64;
+        let off = (x % PAGE) as usize;
+        let n = (PAGE as usize - off).min(len - done);
+        let p = page_ptr(x / PAGE);
+        if p.is_null() {
+            return;
+        }
+        f(unsafe { p.add(off) }, done, n);
+        done += n;
+    }
+}
 pub fn copy_in(a: u64, len: usize) -> Vec<u8> {
-    (0..len as u64).map(|k| ld::<u8>(a + k)).collect()
+    let mut v = vec![0u8; len];
+    copy(a, len, |p, at, n| unsafe { std::ptr::copy_nonoverlapping(p, v.as_mut_ptr().add(at), n) });
+    v
 }
 pub fn copy_out(a: u64, data: &[u8]) {
-    for (k, b) in data.iter().enumerate() {
-        st(a + k as u64, *b);
-    }
+    copy(a, data.len(), |p, at, n| unsafe { std::ptr::copy_nonoverlapping(data.as_ptr().add(at), p, n) });
 }
 pub fn read_cstr(a: u64) -> Vec<u8> {
     let mut v = Vec::new();

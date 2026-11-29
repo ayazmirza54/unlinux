@@ -23,6 +23,8 @@ pub struct Tty {
     raw: VecDeque<u8>,
     line: Vec<u8>,
     pub fg: i32,
+    /// Session leader pid, for knowing when the terminal's session ended.
+    pub leader: i32,
     pub rows: u16,
     pub cols: u16,
     pub out: Vec<u8>,
@@ -37,7 +39,7 @@ impl Tty {
         t[12..16].copy_from_slice(&(ISIG | ICANON | ECHO | 0x10 | 0x20 | 0x200 | 0x800 | 0x8000).to_le_bytes());
         let cc = [3u8, 0x1c, 0x7f, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1a, 0, 0x12, 0x0f, 0x17, 0x16, 0, 0, 0];
         t[17..36].copy_from_slice(&cc);
-        Tty { termios: t, lines: VecDeque::new(), raw: VecDeque::new(), line: Vec::new(), fg: 1, rows, cols, out: Vec::new() }
+        Tty { termios: t, lines: VecDeque::new(), raw: VecDeque::new(), line: Vec::new(), fg: 1, leader: 1, rows, cols, out: Vec::new() }
     }
 
     fn flag(&self, k: usize) -> u32 {

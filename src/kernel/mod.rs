@@ -52,6 +52,8 @@ pub enum FKind {
     PipeR(Rc<RefCell<Pipe>>),
     PipeW(Rc<RefCell<Pipe>>),
     Dev(u32),
+    /// Terminal n: one per tab in the page (0 is the console).
+    Tty(usize),
 }
 
 /// An open file description, shared by dup'd and inherited fds.
@@ -93,6 +95,12 @@ pub struct Proc {
     pub zombie: Option<i32>,
     /// Wake-up time for sleeps and poll timeouts, in ms.
     pub deadline: Option<f64>,
+    /// Controlling terminal.
+    pub tty: Option<usize>,
+    /// Waiting in a syscall (input, a child, a timer), for process listings.
+    pub blocked: bool,
+    /// argv of the current image, for process listings.
+    pub cmdline: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -104,7 +112,7 @@ pub enum Status {
 
 pub struct Kernel {
     pub fs: Fs,
-    pub tty: tty::Tty,
+    pub ttys: Vec<tty::Tty>,
     pub procs: BTreeMap<i32, Proc>,
     /// Pending signals per pid (bit sig-1); kept apart so the running process can be signalled.
     pub pending: HashMap<i32, u64>,
@@ -281,6 +289,7 @@ impl Kernel {
         mm.brk_start = img.end;
         mm.brk = img.end;
         mm.mmap_next = MMAP_TOP;
+        p.cmdline = argv.join(&b' ');
         p.mm = mm;
         mmu::set_current(&mut p.mm);
         p.cpu = Cpu::default();
@@ -464,24 +473,25 @@ impl Kernel {
                             }
                         }
                         Err(e) => {
-                            self.tty.write(format!("unlinux: pid {}: {e}\n", p.pid).as_bytes());
+                            self.ttys[p.tty.unwrap_or(0)].write(format!("unlinux: pid {}: {e}\n", p.pid).as_bytes());
                             self.exit(&mut p, 4); // SIGILL
                         }
                     }
                     if let Some(a) = mmu::take_fault() {
                         if std::env::var_os("UNLINUX_DEBUG").is_some() {
-                            self.tty.write(format!("unlinux: pid {} segfault at {a:#x} pc {:#x}\n", p.pid, p.cpu.pc).as_bytes());
+                            self.ttys[p.tty.unwrap_or(0)].write(format!("unlinux: pid {} segfault at {a:#x} pc {:#x}\n", p.pid, p.cpu.pc).as_bytes());
                         }
                         self.exit(&mut p, 11);
                     }
                 }
                 spent += n;
+                p.blocked = blocked;
                 if !blocked || n > 1 {
                     ran_any = true;
                 }
                 let gone = p.zombie.is_some() && {
                     self.reap_resources(&mut p);
-                    self.procs.get(&p.ppid).is_some_and(|pp| pp.sig[17].handler == 1) && p.pid != 1
+                    p.ppid == 0 && p.pid != 1 || self.procs.get(&p.ppid).is_some_and(|pp| pp.sig[17].handler == 1) && p.pid != 1
                 };
                 if !gone {
                     self.procs.insert(pid, p);
@@ -506,6 +516,34 @@ impl Kernel {
 
 // ---- host API (Rust and wasm) ----
 
+const ENV: [&str; 5] = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm-256color", "USER=root", "SHELL=/bin/sh"];
+
+impl Kernel {
+    /// Starts a session leader on terminal `tty`: a login shell, or `sh -lc cmd`.
+    fn start_session(&mut self, pid: i32, tty: usize, cmd: Option<&[u8]>) -> Result<(), String> {
+        let file = Rc::new(RefCell::new(File { kind: FKind::Tty(tty), flags: 2 }));
+        let fd = || Some(Fd { file: file.clone(), cloexec: false });
+        let mut p = Proc {
+            pid, ppid: 0, pgid: pid, sid: pid,
+            cpu: Cpu::default(), mm: Mm::default(),
+            fds: vec![fd(), fd(), fd()],
+            cwd: self.fs.resolve(fs::ROOT, b"/root", true).unwrap_or(fs::ROOT), umask: 0o022,
+            sig: [SigAct::default(); 65], mask: 0, suspend_saved: None,
+            zombie: None, deadline: None, tty: Some(tty), blocked: false, cmdline: Vec::new(),
+        };
+        let argv = match cmd {
+            None => vec![b"-sh".to_vec()],
+            Some(c) => vec![b"-sh".to_vec(), b"-c".to_vec(), c.to_vec()],
+        };
+        let env = ENV.iter().map(|s| s.as_bytes().to_vec()).collect();
+        self.exec(&mut p, b"/bin/sh".to_vec(), argv, env).map_err(|e| format!("cannot start /bin/sh: errno {e}"))?;
+        self.ttys[tty].fg = pid;
+        self.ttys[tty].leader = pid;
+        self.procs.insert(pid, p);
+        Ok(())
+    }
+}
+
 /// Boots: loads the rootfs tarball and starts `/bin/sh -l` as pid 1 on the console.
 pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
     let mut fs = Fs::new();
@@ -517,53 +555,95 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
         fs.add(d, b"zz-unlinux-prompt.sh", Kind::File(prompt.to_vec()), fs::S_IFREG | 0o644, 0);
     }
     let seed = mmu::now_ms().to_bits() | 1;
-    let mut kern = Kernel { fs, tty: tty::Tty::new(cols, rows), procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed };
-    let console = Rc::new(RefCell::new(File { kind: FKind::Dev(3), flags: 2 }));
-    let fd = || Some(Fd { file: console.clone(), cloexec: false });
-    let mut p = Proc {
-        pid: 1, ppid: 0, pgid: 1, sid: 1,
-        cpu: Cpu::default(), mm: Mm::default(),
-        fds: vec![fd(), fd(), fd()],
-        cwd: fs::ROOT, umask: 0o022,
-        sig: [SigAct::default(); 65], mask: 0, suspend_saved: None,
-        zombie: None, deadline: None,
-    };
-    if let Ok(root) = kern.fs.resolve(fs::ROOT, b"/root", true) {
-        p.cwd = root;
-    }
-    let env: Vec<Vec<u8>> = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm-256color", "USER=root", "SHELL=/bin/sh", "PS1=\\u@unlinux:\\w\\$ "]
-        .iter()
-        .map(|s| s.as_bytes().to_vec())
-        .collect();
-    kern.exec(&mut p, b"/bin/sh".to_vec(), vec![b"-sh".to_vec()], env).map_err(|e| format!("cannot start /bin/sh: errno {e}"))?;
-    kern.procs.insert(1, p);
+    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed };
+    kern.start_session(1, 0, None)?;
     unsafe { *std::ptr::addr_of_mut!(K) = Some(kern) };
     Ok(())
 }
 
-pub fn input(bytes: &[u8]) {
+/// Opens a new terminal with its own session; returns the terminal number.
+pub fn spawn(cols: u16, rows: u16, cmd: Option<&[u8]>) -> Result<usize, String> {
     let kern = k();
-    for sig in kern.tty.input(bytes) {
-        let fg = kern.tty.fg;
+    // reuse a terminal whose session has ended
+    let n = (1..kern.ttys.len()).find(|&n| !tty_alive(n)).unwrap_or(kern.ttys.len());
+    let t = tty::Tty::new(cols, rows);
+    if n == kern.ttys.len() { kern.ttys.push(t) } else { kern.ttys[n] = t }
+    let pid = kern.next_pid;
+    kern.next_pid += 1;
+    kern.start_session(pid, n, cmd)?;
+    Ok(n)
+}
+
+/// Whether terminal n's session leader is still running.
+pub fn tty_alive(n: usize) -> bool {
+    let kern = k();
+    kern.ttys.get(n).is_some_and(|t| kern.procs.get(&t.leader).is_some_and(|p| p.zombie.is_none()))
+}
+
+/// Closing a tab: SIGHUP to every process on that terminal.
+pub fn hangup(n: usize) {
+    let kern = k();
+    let pids: Vec<i32> = kern.procs.values().filter(|p| p.tty == Some(n) && p.zombie.is_none()).map(|p| p.pid).collect();
+    for pid in pids {
+        kern.signal(pid, 1);
+        kern.signal(pid, 18); // SIGCONT
+    }
+}
+
+/// Unpacks another tarball over the file system (installing an app).
+pub fn add_tar(tar: &[u8]) {
+    k().fs.load_tar(tar);
+}
+
+/// Processes as JSON lines: pid, ppid, tty, state, memory pages, command line.
+pub fn ps() -> String {
+    let kern = k();
+    let mut out = String::from("[");
+    for (i, p) in kern.procs.values().enumerate() {
+        let cmd = String::from_utf8_lossy(&p.cmdline).replace('\\', "\\\\").replace('"', "\\\"");
+        let state = if p.zombie.is_some() { "Z" } else if p.blocked { "S" } else { "R" };
+        let tty = p.tty.map_or("null".to_string(), |t| t.to_string());
+        out += &format!("{}{{\"pid\":{},\"ppid\":{},\"tty\":{},\"state\":\"{}\",\"kb\":{},\"cmd\":\"{}\"}}", if i > 0 { "," } else { "" }, p.pid, p.ppid, tty, state, p.mm.pages_len() * 4, cmd);
+    }
+    out + "]"
+}
+
+pub fn input(n: usize, bytes: &[u8]) {
+    let kern = k();
+    let Some(t) = kern.ttys.get_mut(n) else { return };
+    let sigs = t.input(bytes);
+    let fg = t.fg;
+    for sig in sigs {
         kern.signal_group(fg, sig, None);
     }
 }
 
-pub fn resize(cols: u16, rows: u16) {
+pub fn resize(n: usize, cols: u16, rows: u16) {
     let kern = k();
-    kern.tty.cols = cols;
-    kern.tty.rows = rows;
-    let fg = kern.tty.fg;
+    let Some(t) = kern.ttys.get_mut(n) else { return };
+    t.cols = cols;
+    t.rows = rows;
+    let fg = t.fg;
     kern.signal_group(fg, 28, None); // SIGWINCH
 }
 
-pub fn take_output() -> Vec<u8> {
-    std::mem::take(&mut k().tty.out)
+pub fn take_output(n: usize) -> Vec<u8> {
+    k().ttys.get_mut(n).map(|t| std::mem::take(&mut t.out)).unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]
 mod exports {
     static mut OUT: Vec<u8> = Vec::new();
+
+    fn out(v: Vec<u8>) -> usize {
+        unsafe {
+            *std::ptr::addr_of_mut!(OUT) = v;
+            (*std::ptr::addr_of!(OUT)).len()
+        }
+    }
+    fn take(ptr: *mut u8, len: usize) -> Vec<u8> {
+        unsafe { Vec::from_raw_parts(ptr, len, len) }
+    }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn un_alloc(len: usize) -> *mut u8 {
@@ -575,20 +655,43 @@ mod exports {
     /// Takes ownership of an un_alloc'd tarball. Returns 0 on success.
     #[unsafe(no_mangle)]
     pub extern "C" fn un_boot(ptr: *mut u8, len: usize, cols: u32, rows: u32) -> i32 {
-        let tar = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        match super::boot(&tar, cols as u16, rows as u16) {
+        match super::boot(&take(ptr, len), cols as u16, rows as u16) {
             Ok(()) => 0,
             Err(_) => 1,
         }
     }
+    /// New terminal running `cmd` (len 0: a login shell). Returns its number, or -1.
     #[unsafe(no_mangle)]
-    pub extern "C" fn un_input(ptr: *mut u8, len: usize) {
-        let v = unsafe { Vec::from_raw_parts(ptr, len, len) };
-        super::input(&v);
+    pub extern "C" fn un_spawn(cols: u32, rows: u32, ptr: *mut u8, len: usize) -> i32 {
+        let cmd = take(ptr, len);
+        match super::spawn(cols as u16, rows as u16, if cmd.is_empty() { None } else { Some(&cmd) }) {
+            Ok(n) => n as i32,
+            Err(_) => -1,
+        }
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn un_resize(cols: u32, rows: u32) {
-        super::resize(cols as u16, rows as u16);
+    pub extern "C" fn un_tty_alive(n: u32) -> i32 {
+        super::tty_alive(n as usize) as i32
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_hangup(n: u32) {
+        super::hangup(n as usize)
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_kill(pid: i32, sig: u32) {
+        super::k().signal(pid, sig);
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_add_tar(ptr: *mut u8, len: usize) {
+        super::add_tar(&take(ptr, len))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_input(n: u32, ptr: *mut u8, len: usize) {
+        super::input(n as usize, &take(ptr, len));
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_resize(n: u32, cols: u32, rows: u32) {
+        super::resize(n as usize, cols as u16, rows as u16);
     }
     /// 0 busy, 1 idle, 2+code halted.
     #[unsafe(no_mangle)]
@@ -604,13 +707,15 @@ mod exports {
     pub extern "C" fn un_next_timer() -> f64 {
         super::k().next_deadline().map(|d| (d - super::mmu::now_ms()).max(0.0)).unwrap_or(-1.0)
     }
-    /// Moves pending console output into a buffer; returns its length (see un_out_ptr).
+    /// Moves terminal n's pending output into the out buffer; returns its length.
     #[unsafe(no_mangle)]
-    pub extern "C" fn un_take_output() -> usize {
-        unsafe {
-            *std::ptr::addr_of_mut!(OUT) = super::take_output();
-            (*std::ptr::addr_of!(OUT)).len()
-        }
+    pub extern "C" fn un_take_output(n: u32) -> usize {
+        out(super::take_output(n as usize))
+    }
+    /// The process list (JSON) into the out buffer; returns its length.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_ps() -> usize {
+        out(super::ps().into_bytes())
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn un_out_ptr() -> *const u8 {

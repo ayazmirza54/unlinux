@@ -90,6 +90,7 @@ fn stat_bytes(k: &Kernel, ino: Option<Ino>, mode_fallback: u32, rdev: u64) -> [u
                 Kind::Dev(1) => 0x103,
                 Kind::Dev(2) => 0x105,
                 Kind::Dev(3) => 0x500,
+                Kind::Dev(5) => 0x501,
                 Kind::Dev(4) => 0x109,
                 _ => 0,
             };
@@ -117,7 +118,7 @@ fn file_stat(k: &Kernel, f: &File) -> [u8; 128] {
     match &f.kind {
         FKind::File { ino, .. } | FKind::Dir { ino, .. } => stat_bytes(k, Some(*ino), 0, 0),
         FKind::PipeR(_) | FKind::PipeW(_) => stat_bytes(k, None, 0o010600, 0),
-        FKind::Dev(3) => stat_bytes(k, None, S_IFCHR | 0o620, 0x500),
+        FKind::Tty(n) => stat_bytes(k, None, S_IFCHR | 0o620, 0x8800 + *n as u64),
         FKind::Dev(_) => stat_bytes(k, None, S_IFCHR | 0o666, 0x103),
     }
 }
@@ -153,7 +154,8 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
         FKind::Dev(1) => Ok(Some(Vec::new())),
         FKind::Dev(2) => Ok(Some(vec![0; n])),
         FKind::Dev(4) => Ok(Some((0..n).map(|_| k.random() as u8).collect())),
-        FKind::Dev(_) => match k.tty.read(n) {
+        FKind::Dev(_) => Ok(Some(Vec::new())),
+        FKind::Tty(t) => match k.ttys[*t].read(n) {
             Some(v) => Ok(Some(v)),
             None if nonblock => Err(-EAGAIN),
             None => Ok(None),
@@ -193,8 +195,8 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
             pp.buf.extend(data); // shortcut: unbounded pipe buffer, writers never block
             Ok(data.len())
         }
-        FKind::Dev(3) => {
-            k.tty.write(data);
+        FKind::Tty(t) => {
+            k.ttys[*t].write(data);
             Ok(data.len())
         }
         FKind::Dev(_) => Ok(data.len()),
@@ -208,7 +210,7 @@ fn readable(k: &Kernel, f: &File) -> bool {
             let pp = pp.borrow();
             !pp.buf.is_empty() || pp.writers == 0
         }
-        FKind::Dev(3) => k.tty.readable(),
+        FKind::Tty(t) => k.ttys[*t].readable(),
         _ => true,
     }
 }
@@ -277,6 +279,7 @@ fn fork(k: &mut Kernel, p: &mut Proc, a: [u64; 6]) -> i64 {
         pid, ppid: p.pid, pgid: p.pgid, sid: p.sid,
         cpu, mm: p.mm.clone(), fds: p.fds.clone(), cwd: p.cwd, umask: p.umask,
         sig: p.sig, mask: p.mask, suspend_saved: None, zombie: None, deadline: None,
+        tty: p.tty, blocked: false, cmdline: p.cmdline.clone(),
     };
     k.procs.insert(pid, child);
     if a[0] & 0x0100_0000 != 0 {
@@ -476,6 +479,11 @@ fn openat(k: &mut Kernel, p: &mut Proc, dirfd: u64, path: &[u8], flags: u64, mod
             }
             FKind::File { ino, off: 0 }
         }
+        Kind::Dev(3) => match p.tty {
+            Some(t) => FKind::Tty(t),
+            None => return -6, // ENXIO: no controlling terminal
+        },
+        Kind::Dev(5) => FKind::Tty(0),
         Kind::Dev(id) => FKind::Dev(*id),
         Kind::Link(_) if flags & O_PATH != 0 => FKind::File { ino, off: 0 },
         Kind::Link(_) => return -fs::ELOOP,
@@ -518,20 +526,22 @@ fn getdents(k: &Kernel, f: &FileRef, buf: u64, size: usize) -> i64 {
     out.len() as i64
 }
 
-fn tty_ioctl(k: &mut Kernel, p: &mut Proc, req: u64, arg: u64) -> i64 {
+fn tty_ioctl(k: &mut Kernel, p: &mut Proc, n: usize, req: u64, arg: u64) -> i64 {
     match req {
-        0x5401 => copy_out(arg, &k.tty.termios),                        // TCGETS
-        0x5402..=0x5404 => k.tty.termios.copy_from_slice(&copy_in(arg, 36)), // TCSETS[WF]
-        0x540f => st(arg, k.tty.fg),                                    // TIOCGPGRP
-        0x5410 => k.tty.fg = ld::<i32>(arg),                            // TIOCSPGRP
-        0x5413 => copy_out(arg, &[k.tty.rows.to_le_bytes(), k.tty.cols.to_le_bytes(), [0; 2], [0; 2]].concat()), // TIOCGWINSZ
+        0x540e => p.tty = Some(n), // TIOCSCTTY
+        0x5422 => p.tty = None,    // TIOCNOTTY
+        0x5401 => copy_out(arg, &k.ttys[n].termios),                        // TCGETS
+        0x5402..=0x5404 => k.ttys[n].termios.copy_from_slice(&copy_in(arg, 36)), // TCSETS[WF]
+        0x540f => st(arg, k.ttys[n].fg),                                    // TIOCGPGRP
+        0x5410 => k.ttys[n].fg = ld::<i32>(arg),                            // TIOCSPGRP
+        0x5413 => copy_out(arg, &[k.ttys[n].rows.to_le_bytes(), k.ttys[n].cols.to_le_bytes(), [0; 2], [0; 2]].concat()), // TIOCGWINSZ
         0x5414 => {
-            k.tty.rows = ld::<u16>(arg);
-            k.tty.cols = ld::<u16>(arg + 2);
+            k.ttys[n].rows = ld::<u16>(arg);
+            k.ttys[n].cols = ld::<u16>(arg + 2);
         }
-        0x541b => st(arg, k.tty.pending() as i32), // FIONREAD
+        0x541b => st(arg, k.ttys[n].pending() as i32), // FIONREAD
         0x5429 => st(arg, p.sid),                  // TIOCGSID
-        0x540a | 0x540b | 0x540e | 0x5422 | 0x5421 => {} // TCXONC, TCFLSH, TIOCSCTTY, TIOCNOTTY, FIONBIO
+        0x540a | 0x540b | 0x5421 => {} // TCXONC, TCFLSH, FIONBIO
         _ => return -EINVAL,
     }
     0
@@ -612,8 +622,15 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         }
         29 => {
             let f = tryr!(get(p, a[0]));
-            let is_tty = matches!(f.borrow().kind, FKind::Dev(3));
-            if is_tty { tty_ioctl(k, p, a[1], a[2]) } else if a[1] == 0x5421 { 0 } else { -ENOTTY }
+            let tty = match f.borrow().kind {
+                FKind::Tty(n) => Some(n),
+                _ => None,
+            };
+            match tty {
+                Some(n) => tty_ioctl(k, p, n, a[1], a[2]),
+                None if a[1] == 0x5421 => 0,
+                None => -ENOTTY,
+            }
         }
         33 => -EPERM, // mknodat
         34 => {
@@ -1215,7 +1232,7 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         }
         _ => {
             if std::env::var_os("UNLINUX_DEBUG").is_some() {
-                k.tty.write(format!("unlinux: unsupported syscall {nr}\n").as_bytes());
+                k.ttys[p.tty.unwrap_or(0)].write(format!("unlinux: unsupported syscall {nr}\n").as_bytes());
             }
             -ENOSYS
         }

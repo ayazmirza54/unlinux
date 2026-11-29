@@ -1,3 +1,4 @@
 /target
 /web/unlinux.wasm
 /web/*.tar.gz
+/web/apps/
