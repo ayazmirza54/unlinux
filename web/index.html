@@ -399,6 +399,32 @@ const refitAll = () => { const t = activeTerm(); if (t) t.fit(); };
 function drainAll() {
   for (const [n, t] of terms) { if (t.tty == null) continue; const k = w.un_take_output(n); if (k) t.term.write(outBytes(k)); }
 }
+// /dev/fetch: the kernel queues HTTP requests (from curl); the page performs them
+// with fetch(), under the browser's CORS rules, and hands the reply back.
+let boots = 0;
+async function doFetch(b, gen) {
+  const nl = b.indexOf(10), id = +dec.decode(b.subarray(0, nl)), rest = b.subarray(nl + 1);
+  let sep = rest.length;
+  for (let i = 0; i + 1 < rest.length; i++) if (rest[i] === 10 && rest[i + 1] === 10) { sep = i; break; }
+  const head = dec.decode(rest.subarray(0, sep)).split("\n"), body = rest.slice(sep + 2);
+  const [method, url] = head[0].split(" "), mode = head[1];
+  const headers = new Headers();
+  for (const h of head.slice(2)) { const k = h.indexOf(":"); if (k > 0) try { headers.append(h.slice(0, k).trim(), h.slice(k + 1).trim()); } catch {} }
+  let reply;
+  try {
+    const r = await fetch(url, { method, headers, body: body.length && method !== "GET" && method !== "HEAD" ? body : undefined });
+    let text = `${r.status} ${r.statusText || "OK"}\n`;
+    if (mode !== "body") { text += `HTTP/2 ${r.status}\r\n`; r.headers.forEach((v, k) => { text += `${k}: ${v}\r\n`; }); text += "\r\n"; }
+    const data = mode === "headers" ? new Uint8Array(0) : new Uint8Array(await r.arrayBuffer());
+    const t = enc.encode(text); reply = new Uint8Array(t.length + data.length); reply.set(t); reply.set(data, t.length);
+  } catch (e) {
+    reply = enc.encode(`0 Failed to fetch ${url}: the site doesn't allow requests from a browser page (CORS), or it is unreachable\n`);
+  }
+  if (!w || gen !== boots) return; // a reply for a kernel that has since rebooted
+  w.un_fetch_done(id, put(reply), reply.length);
+  kick();
+}
+
 function tick() {
   if (halted || !w) return;
   const t0 = performance.now();
@@ -413,6 +439,7 @@ function tick() {
     return;
   }
   for (const [n, t] of [...terms]) if (n !== 0 && t.tty != null && !w.un_tty_alive(n)) closeTab(n, true);
+  for (let n; (n = w.un_fetch_take()); ) doFetch(outBytes(n), boots);
   if (s === 0) kick(0); else { const nt = w.un_next_timer(); if (nt >= 0) kick(Math.min(nt, 1000)); }
 }
 
@@ -586,6 +613,7 @@ function reboot() {
   const con = terms.get(0);
   con.term.write("\r\n");
   installed.clear();
+  boots++;
   w.un_boot(put(tar), tar.length, con.term.cols, con.term.rows); bootAt = performance.now();
   kick();
 }
@@ -744,7 +772,7 @@ function openDocs() {
     </ul>
     <h2>Limits</h2>
     <ul>
-      <li>No network and no graphics yet, so apps are terminal apps. Threads work, but take turns on one CPU.</li>
+      <li>No raw network and no graphics yet, so apps are terminal apps. <code>curl</code> works through the browser's fetch, so sites must allow cross-origin requests. Threads work, but take turns on one CPU.</li>
       <li>Files live in memory and are gone when you reload.</li>
       <li>It interprets every instruction, so heavy computation is slow.</li>
     </ul>

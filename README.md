@@ -74,7 +74,13 @@ and signal handlers, with futexes, `epoll`, `eventfd` and POSIX timers, so Node 
 worker threads, libuv's event loop) and Ruby run. Anonymous memory is demand-paged, so
 V8's large address-space reservations cost nothing until touched.
 
-What it doesn't do: network, graphics, `/proc` (so `ps` shows nothing), stopping jobs with
+`curl` works for HTTP(S): a tab can't open raw sockets, so the kernel exposes `/dev/fetch`,
+the page performs the request with the browser's `fetch()`, and a small `curl`
+(`src/kernel/curl.sh`: `-s -f -i -I -X -H -d -o -O -L`, bundled flags like `-fsSL`) wraps it.
+The browser's CORS rules apply: APIs that allow cross-origin requests (GitHub's API, httpbin)
+work; sites that don't (example.com) fail with curl's exit code 7.
+
+What it doesn't do: raw network (so `apk add`, `git clone` and `wget` don't reach the internet), graphics, `/proc` (so `ps` shows nothing), stopping jobs with
 Ctrl-Z, and persistence (files live in memory until reload). Threads take turns on one
 CPU, and every instruction is interpreted: Node's REPL takes about 4 s to start and irb
 about 20 s.

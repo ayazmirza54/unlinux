@@ -129,7 +129,7 @@ fn file_stat(k: &Kernel, f: &File) -> [u8; 128] {
         FKind::File { ino, .. } | FKind::Dir { ino, .. } => stat_bytes(k, Some(*ino), 0, 0),
         FKind::PipeR(_) | FKind::PipeW(_) => stat_bytes(k, None, 0o010600, 0),
         FKind::Tty(n) => stat_bytes(k, None, S_IFCHR | 0o620, 0x8800 + *n as u64),
-        FKind::EventFd(_) | FKind::Epoll(_) => stat_bytes(k, None, 0o600, 0),
+        FKind::EventFd(_) | FKind::Epoll(_) | FKind::Fetch(_) => stat_bytes(k, None, 0o600, 0),
         FKind::Dev(_) => stat_bytes(k, None, S_IFCHR | 0o666, 0x103),
     }
 }
@@ -166,6 +166,21 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
         FKind::Dev(2) => Ok(Some(vec![0; n])),
         FKind::Dev(4) => Ok(Some((0..n).map(|_| k.random() as u8).collect())),
         FKind::Dev(_) | FKind::Epoll(_) => Ok(Some(Vec::new())),
+        FKind::Fetch(fr) => {
+            let mut f = fr.borrow_mut();
+            if !f.sent {
+                f.sent = true;
+                let id = k.next_fetch;
+                k.next_fetch += 1;
+                k.fetches.insert(id, fr.clone());
+                k.fetch_queue.push(id);
+            }
+            let pos = f.pos;
+            let Some(r) = &f.resp else { return if nonblock { Err(-EAGAIN) } else { Ok(None) } };
+            let chunk = r[pos.min(r.len())..(pos + n).min(r.len())].to_vec();
+            f.pos += chunk.len();
+            Ok(Some(chunk))
+        }
         FKind::EventFd(c) => {
             if n < 8 {
                 return Err(-EINVAL);
@@ -187,7 +202,7 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
 
 fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize, i64> {
     let mut f = f.borrow_mut();
-    if f.flags & O_ACCMODE == 0 && !matches!(f.kind, FKind::PipeW(_) | FKind::Dev(_)) {
+    if f.flags & O_ACCMODE == 0 && !matches!(f.kind, FKind::PipeW(_) | FKind::Dev(_) | FKind::Fetch(_)) {
         return Err(-EBADF);
     }
     let append = f.flags & O_APPEND != 0;
@@ -222,6 +237,14 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
             Ok(data.len())
         }
         FKind::Dev(_) => Ok(data.len()),
+        FKind::Fetch(fr) => {
+            let mut f = fr.borrow_mut();
+            if f.sent {
+                return Err(-EINVAL); // the request is already on its way
+            }
+            f.req.extend_from_slice(data);
+            Ok(data.len())
+        }
         FKind::EventFd(c) => {
             if data.len() < 8 {
                 return Err(-EINVAL);
@@ -241,6 +264,7 @@ fn readable(k: &Kernel, f: &File) -> bool {
         }
         FKind::Tty(t) => k.ttys[*t].readable(),
         FKind::EventFd(c) => *c.borrow() > 0,
+        FKind::Fetch(f) => { let f = f.borrow(); !f.sent || f.resp.is_some() } // unsent: let the read happen, it sends
         _ => true,
     }
 }
@@ -708,6 +732,7 @@ fn openat(k: &mut Kernel, p: &mut Proc, dirfd: u64, path: &[u8], flags: u64, mod
             None => return -6, // ENXIO: no controlling terminal
         },
         Kind::Dev(5) => FKind::Tty(0),
+        Kind::Dev(6) => FKind::Fetch(Default::default()),
         Kind::Dev(id) => FKind::Dev(*id),
         Kind::Link(_) if flags & O_PATH != 0 => FKind::File { ino, off: 0 },
         Kind::Link(_) => return -fs::ELOOP,

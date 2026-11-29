@@ -39,6 +39,17 @@ pub const SA_RESTART: u64 = 0x1000_0000;
 const SA_NODEFER: u64 = 0x4000_0000;
 const SA_RESETHAND: u64 = 0x8000_0000;
 
+/// A tab has no raw sockets, so HTTP goes out through the page's fetch(): the
+/// program writes a request, its first read hands it to the host and blocks
+/// until the host answers (see curl.sh for the format).
+#[derive(Default)]
+pub struct Fetch {
+    pub req: Vec<u8>,
+    pub sent: bool,
+    pub resp: Option<Vec<u8>>,
+    pub pos: usize,
+}
+
 #[derive(Default)]
 pub struct Pipe {
     pub buf: VecDeque<u8>,
@@ -55,6 +66,8 @@ pub enum FKind {
     /// Terminal n: one per tab in the page (0 is the console).
     Tty(usize),
     EventFd(Rc<RefCell<u64>>),
+    /// /dev/fetch: one HTTP request, performed by the page with fetch().
+    Fetch(Rc<RefCell<Fetch>>),
     /// epoll: fd -> (events, data).
     Epoll(Rc<RefCell<BTreeMap<i32, (u32, u64)>>>),
 }
@@ -155,6 +168,10 @@ pub struct Kernel {
     pub rng: u64,
     pub timers: Vec<Timer>,
     pub next_timer: i32,
+    /// Requests waiting for the host, and those it is performing.
+    pub fetch_queue: Vec<u32>,
+    pub fetches: BTreeMap<u32, Rc<RefCell<Fetch>>>,
+    pub next_fetch: u32,
 }
 
 static mut K: Option<Kernel> = None;
@@ -661,8 +678,13 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
         let prompt = b"PS1='\\[\\e[2m\\]\\w\\[\\e[0m\\] \\[\\e[35m\\]\xe2\x87\x92\\[\\e[0m\\] '\n";
         fs.add(d, b"zz-unlinux-prompt.sh", Kind::File(prompt.to_vec()), fs::S_IFREG | 0o644, 0);
     }
+    if let Ok(d) = fs.resolve(fs::ROOT, b"/usr/bin", true) {
+        if fs.entries(d).is_some_and(|e| !e.contains_key(&b"curl"[..])) {
+            fs.add(d, b"curl", Kind::File(include_bytes!("curl.sh").to_vec()), fs::S_IFREG | 0o755, 0);
+        }
+    }
     let seed = mmu::now_ms().to_bits() | 1;
-    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed, timers: Vec::new(), next_timer: 1 };
+    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed, timers: Vec::new(), next_timer: 1, fetch_queue: Vec::new(), fetches: BTreeMap::new(), next_fetch: 1 };
     kern.start_session(1, 0, None)?;
     unsafe { *std::ptr::addr_of_mut!(K) = Some(kern) };
     Ok(())
@@ -694,6 +716,24 @@ pub fn hangup(n: usize) {
     for pid in pids {
         kern.signal(pid, 1);
         kern.signal(pid, 18); // SIGCONT
+    }
+}
+
+/// The next HTTP request for the host to perform: (id, request bytes).
+pub fn fetch_take() -> Option<(u32, Vec<u8>)> {
+    let kern = k();
+    if kern.fetch_queue.is_empty() {
+        return None;
+    }
+    let id = kern.fetch_queue.remove(0);
+    let req = kern.fetches.get(&id)?.borrow().req.clone();
+    Some((id, req))
+}
+
+/// The host's answer to request `id`; the waiting reader wakes up on its next retry.
+pub fn fetch_done(id: u32, resp: &[u8]) {
+    if let Some(f) = k().fetches.remove(&id) {
+        f.borrow_mut().resp = Some(resp.to_vec());
     }
 }
 
@@ -788,6 +828,18 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn un_kill(pid: i32, sig: u32) {
         super::k().signal(pid, sig);
+    }
+    /// The next HTTP request ("id\n" + request) into the out buffer; 0 if none.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_fetch_take() -> usize {
+        match super::fetch_take() {
+            Some((id, req)) => out([format!("{id}\n").into_bytes(), req].concat()),
+            None => 0,
+        }
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_fetch_done(id: u32, ptr: *mut u8, len: usize) {
+        super::fetch_done(id, &take(ptr, len));
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn un_add_tar(ptr: *mut u8, len: usize) {

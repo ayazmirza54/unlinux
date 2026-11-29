@@ -238,7 +238,7 @@ impl Fs {
     /// The device nodes and directories the kernel provides.
     pub fn add_devices(&mut self) {
         let dev = self.mkdir_p(b"/dev", 0o755, 0);
-        for (name, id) in [(&b"null"[..], 1), (b"zero", 2), (b"tty", 3), (b"console", 5), (b"urandom", 4), (b"random", 4)] {
+        for (name, id) in [(&b"null"[..], 1), (b"zero", 2), (b"tty", 3), (b"console", 5), (b"urandom", 4), (b"random", 4), (b"fetch", 6)] {
             self.add(dev, name, Kind::Dev(id), S_IFCHR | 0o666, 0);
         }
         for d in [&b"/tmp"[..], b"/proc", b"/root", b"/dev/pts", b"/dev/shm"] {
