@@ -567,7 +567,7 @@ impl Kernel {
             let mut ran_any = false;
             let pids: Vec<i32> = self.procs.iter().filter(|(_, p)| p.zombie.is_none()).map(|(&k, _)| k).collect();
             for pid in pids {
-                let mut p = self.procs.remove(&pid).unwrap();
+                let Some(mut p) = self.procs.remove(&pid) else { continue }; // ended by a sibling thread this pass
                 mmu::set_current(&mut p.mm);
                 let mut blocked = false;
                 self.deliver(&mut p);

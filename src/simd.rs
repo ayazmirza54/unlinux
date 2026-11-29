@@ -457,6 +457,10 @@ impl Cpu {
         let immh = bits(i, 22, 19);
         let immhb = bits(i, 22, 16);
         let es = 31 - immh.leading_zeros();
+        let fixed = matches!(bits(i, 15, 11), 0b11100 | 0b11111); // fixed-point conversions
+        if fixed && es >= 2 {
+            return self.fixed_convert(i, q, u, scalar, es, 2 * (8 << es) - immhb);
+        }
         if scalar && es != 3 {
             return Err(undef(i, pc));
         }
@@ -515,6 +519,38 @@ impl Cpu {
             _ => return Err(undef(i, pc)),
         }
         self.vr[rd] = r;
+        Ok(false)
+    }
+
+    /// SCVTF/UCVTF/FCVTZS/FCVTZU (vector and scalar) with `fbits` fraction bits.
+    fn fixed_convert(&mut self, i: u32, q: bool, u: bool, scalar: bool, es: u32, fbits: u32) -> Res {
+        let n = self.vr[bits(i, 9, 5) as usize];
+        let dbl = es == 3;
+        let scale = 2f64.powi(fbits as i32);
+        let cnt = if scalar { 1 } else { (if q { 16 } else { 8 }) >> es };
+        let to_fp = bits(i, 15, 11) == 0b11100;
+        let mut r = 0u128;
+        for k in 0..cnt {
+            let x = lane(n, es, k);
+            let v = if to_fp {
+                let f = match (u, dbl) {
+                    (false, true) => x as i64 as f64,
+                    (false, false) => x as u32 as i32 as f64,
+                    (true, _) => x as f64,
+                } / scale;
+                if dbl { f.to_bits() } else { (f as f32).to_bits() as u64 }
+            } else {
+                let f = if dbl { f64::from_bits(x) } else { f32::from_bits(x as u32) as f64 } * scale;
+                match (u, dbl) {
+                    (false, true) => f as i64 as u64,
+                    (false, false) => f as i32 as u32 as u64,
+                    (true, true) => f as u64,
+                    (true, false) => f as u32 as u64,
+                }
+            };
+            lane_set(&mut r, es, k, v);
+        }
+        self.vr[(i & 31) as usize] = r;
         Ok(false)
     }
 

@@ -775,6 +775,11 @@ fn tty_ioctl(k: &mut Kernel, p: &mut Proc, n: usize, req: u64, arg: u64) -> i64 
 pub fn syscall(k: &mut Kernel, p: &mut Proc) -> Outcome {
     let a: [u64; 6] = p.cpu.x[..6].try_into().unwrap();
     let r = dispatch(k, p, p.cpu.x[8], a);
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::var_os("UNLINUX_TRACE").is_some() {
+        let res = match &r { Ret(v) => v.to_string(), Block => "block".into(), NoRet => "-".into(), Yield => "yield".into() };
+        eprintln!("[{}] {}({:#x}, {:#x}, {:#x}, {:#x}) = {res}", p.pid, p.cpu.x[8], a[0], a[1], a[2], a[3]);
+    }
     match r {
         Ret(v) => {
             p.cpu.x[0] = v as u64;
@@ -1440,8 +1445,13 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         }
         216 => {
             let (old, olen, nlen) = (a[0], page_up(a[1]), page_up(a[2]));
-            if nlen <= olen {
+            if !p.mm.mapped(old, olen.max(1)) {
+                -14 // EFAULT (musl probes the main thread's stack size this way)
+            } else if nlen <= olen {
                 p.mm.unmap(old + nlen, olen - nlen);
+                old as i64
+            } else if p.mm.is_free(old + olen, nlen - olen) {
+                p.mm.reserve(old + olen, nlen - olen); // grow in place
                 old as i64
             } else if a[3] & 1 == 0 {
                 -12 // ENOMEM: can't grow in place without MREMAP_MAYMOVE
@@ -1513,6 +1523,7 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
         }
         226 | 227 | 228 | 229 | 232 | 283 => 0, // mprotect, msync, mlock, munlock, mincore, membarrier
         260 => return wait4(k, p, a),
+        291 | 293 | 425 => -ENOSYS, // statx, rseq, io_uring_setup: libcs and libuv fall back quietly
         278 => {
             let v: Vec<u8> = (0..a[1]).map(|_| k.random() as u8).collect();
             copy_out(a[0], &v);

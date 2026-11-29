@@ -77,3 +77,11 @@ fn neon_misc() {
     assert_eq!(c.x[4], 0x81);
     assert_eq!(c.x[5], 0x102);
 }
+
+#[test]
+fn fixed_point_simd() {
+    // fmov d30, x0 ; ucvtf d31, d30, #20 ; fmov x1, d31 ; fcvtzu d29, d31, #4 ; fmov x2, d29
+    let c = run(&[0x9e67001e, 0x7f6ce7df, 0x9e6603e1, 0x7f7cfffd, 0x9e6603a2], |c| c.x[0] = 3 << 20);
+    assert_eq!(f64::from_bits(c.x[1]), 3.0);
+    assert_eq!(c.x[2], 48);
+}
