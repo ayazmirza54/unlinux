@@ -211,7 +211,7 @@ table.ps { width: 100%; border-collapse: collapse; font: 12.5px var(--mono); fon
       <span id="cpu" data-tip="CPU: starting" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg><i class="led"></i></span>
       <span id="mem" data-tip="Memory" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="4.5" width="13" height="6" rx="1"/><path d="M4 10.5v2M7 10.5v2M10 10.5v2M13 10.5v2"/></svg></span>
       <span class="wide" data-tip="Disk: in memory, reset on reload" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.5" ry="2"/><path d="M2.5 4v8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V4M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></svg></span>
-      <span class="wide" data-tip="Network: none in the browser" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12M3 3l10 10"/></svg></span>
+      <span class="wide" id="netstat" data-tip="Network: off (no proxy set)" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"/></svg><i class="led"></i></span>
     </div>
   </div>
   <div class="area" id="area">
@@ -425,6 +425,76 @@ async function doFetch(b, gen) {
   kick();
 }
 
+// ---------- network: guest TCP streams over Wisp (one WebSocket to a TCP proxy) ----------
+// A tab has no raw sockets. The kernel queues connect/send/close per stream; this
+// carries them to a Wisp proxy, which resolves names and opens the real connections.
+// TLS runs inside the guest, so the proxy sees host names and ports, not content.
+const NET = { ws: null, up: false, init: 0, credit: new Map(), backlog: new Map(), retry: 0 };
+const wispUrl = () => new URLSearchParams(location.search).get("wisp") ?? prefs.wisp ?? "";
+const wispPacket = (type, id, payload) => {
+  const b = new Uint8Array(5 + payload.length);
+  b[0] = type; new DataView(b.buffer).setUint32(1, id, true); b.set(payload, 5);
+  return b;
+};
+function netStatus(text) {
+  const el = $("netstat"); if (!el) return;
+  el.dataset.busy = NET.up ? "1" : "0";
+  el.dataset.tip = text || (NET.up ? `Network: on, through ${new URL(wispUrl()).host}` : wispUrl() ? "Network: connecting to the proxy…" : "Network: off (no proxy set)");
+}
+function netConnect() {
+  clearTimeout(NET.retry);
+  if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); NET.ws = null; }
+  if (NET.up && w) { NET.up = false; w.un_net_up(0); kick(); }
+  const url = wispUrl();
+  netStatus();
+  if (!url || !w) return;
+  let ws;
+  try { ws = new WebSocket(url); } catch { return netStatus("Network: off (the proxy URL is not a ws:// or wss:// URL)"); }
+  ws.binaryType = "arraybuffer";
+  NET.ws = ws;
+  ws.onmessage = (e) => {
+    const b = new Uint8Array(e.data), dv = new DataView(e.data), type = b[0], id = dv.getUint32(1, true);
+    if (type === 3) { // CONTINUE: how many more packets the proxy will buffer for this stream
+      const n = dv.getUint32(5, true);
+      if (id === 0 && !NET.up) { NET.init = n; NET.up = true; w.un_net_up(1); netStatus(); installCurl(); kick(); }
+      else if (id) { NET.credit.set(id, n); flushStream(id); }
+    } else if (type === 2) { w.un_net_data(id, put(b.subarray(5)), b.length - 5); kick(); }
+    else if (type === 4) { NET.credit.delete(id); NET.backlog.delete(id); w.un_net_close(id, b[5]); kick(); }
+  };
+  ws.onclose = () => {
+    const was = NET.up;
+    NET.ws = null; NET.up = false; NET.credit.clear(); NET.backlog.clear();
+    if (w) { w.un_net_up(0); kick(); } // open connections reset, like a dropped link
+    netStatus(was ? "Network: reconnecting…" : "Network: off (the proxy is unreachable)");
+    NET.retry = setTimeout(netConnect, was ? 300 : 10000); // proxies close long-lived sockets; come straight back
+  };
+}
+function flushStream(id) {
+  const q = NET.backlog.get(id);
+  while (q && q.length && NET.credit.get(id) > 0 && NET.ws) { NET.ws.send(q.shift()); NET.credit.set(id, NET.credit.get(id) - 1); }
+}
+function pumpNet() {
+  for (let n; (n = w.un_net_take()); ) {
+    const m = outBytes(n), op = m[0], id = new DataView(m.buffer).getUint32(1, true), payload = m.subarray(5);
+    if (!NET.up || !NET.ws) continue;
+    if (op === 1) { // CONNECT: TCP, then the port and host name from the kernel
+      const c = new Uint8Array(1 + payload.length); c[0] = 1; c.set(payload, 1);
+      NET.ws.send(wispPacket(1, id, c));
+      NET.credit.set(id, NET.init); NET.backlog.set(id, []);
+    } else if (op === 2) {
+      for (let i = 0; i < payload.length; i += 32768) NET.backlog.get(id)?.push(wispPacket(2, id, payload.slice(i, i + 32768)));
+      flushStream(id);
+    } else { NET.backlog.delete(id); NET.credit.delete(id); NET.ws.send(wispPacket(4, id, new Uint8Array([2]))); }
+  }
+}
+// With a network, /usr/bin/curl becomes the real curl (TLS in the guest) instead of the fetch-based one.
+async function installCurl() {
+  if (installed.has("curl")) return;
+  installed.add("curl");
+  try { const b = await gunzip(await (await fetch("apps/curl.tar.gz")).blob()); w.un_add_tar(put(b), b.length); }
+  catch { installed.delete("curl"); }
+}
+
 function tick() {
   if (halted || !w) return;
   const t0 = performance.now();
@@ -440,6 +510,7 @@ function tick() {
   }
   for (const [n, t] of [...terms]) if (n !== 0 && t.tty != null && !w.un_tty_alive(n)) closeTab(n, true);
   for (let n; (n = w.un_fetch_take()); ) doFetch(outBytes(n), boots);
+  pumpNet();
   if (s === 0) kick(0); else { const nt = w.un_next_timer(); if (nt >= 0) kick(Math.min(nt, 1000)); }
 }
 
@@ -597,6 +668,7 @@ async function start() {
     t = performance.now(); doing(term, "Starting the kernel");
     if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("the kernel could not start /bin/sh");
     con.tty = 0; bootAt = performance.now();
+    netConnect();
     ok(term, "Started the kernel", performance.now() - t);
     ok(term, `Allocated ${MiB(w.memory.buffer.byteLength)} of memory`);
     ok(term, "Started Alpine Linux 3.22");
@@ -615,12 +687,13 @@ function reboot() {
   installed.clear();
   boots++;
   w.un_boot(put(tar), tar.length, con.term.cols, con.term.rows); bootAt = performance.now();
+  netConnect();
   kick();
 }
 
 // ---------- apps ----------
 let APPS = [];
-const installed = new Set();
+const installed = new Set(); // shortcut: per boot; reboot() clears it
 const BUILTIN = [
   { id: "terminal", name: "Terminal", about: "A new shell in the terminal", open: () => openShell() },
   { id: "settings", name: "Settings", about: "Theme and text size", open: () => openSettings() },
@@ -729,9 +802,12 @@ function openSettings() {
   const body = el("div", { className: "content" },
     el("div", { className: "set-row" }, el("span", { textContent: "Theme" }), themeRow),
     el("div", { className: "set-row" }, el("span", { textContent: "Terminal text" }), fontRow),
+    el("div", { className: "set-row" }, el("label", { htmlFor: "wisp-url", textContent: "Network proxy (Wisp)" }),
+      el("div", {}, el("input", { id: "wisp-url", type: "url", placeholder: "wss://your-proxy.example/", value: prefs.wisp || "", style: "font: 12.5px var(--mono); padding: 6px 8px; border-radius: 7px; border: 1px solid var(--chip-strong); background: var(--chip); color: var(--ink); min-width: 0; width: 15em" }),
+        el("button", { textContent: "Connect", onclick: () => { prefs.wisp = $("wisp-url").value.trim(); savePrefs(); netConnect(); } }))),
     el("div", { className: "set-row" }, el("span", { textContent: "Machine" }), el("div", {}, el("button", { textContent: "Reboot", onclick: () => { if (w && tar) { for (const n of [...terms.keys()]) closeTab(n, true); reboot(); focusWin("terminal"); } } }))));
   const icon = svg(G.settings); icon.setAttribute("aria-hidden", "true");
-  makeWin("settings", "Settings", { w: 420, h: 250, strip: [icon, el("span", { className: "title", textContent: "Settings" })], body });
+  makeWin("settings", "Settings", { w: 480, h: 320, strip: [icon, el("span", { className: "title", textContent: "Settings" })], body });
 }
 function openSystem() {
   if (wins.system) return focusWin("system");
@@ -772,7 +848,7 @@ function openDocs() {
     </ul>
     <h2>Limits</h2>
     <ul>
-      <li>No raw network and no graphics yet, so apps are terminal apps. <code>curl</code> works through the browser's fetch, so sites must allow cross-origin requests. Threads work, but take turns on one CPU.</li>
+      <li>Network: set a Wisp proxy in Settings and <code>curl</code>, <code>wget</code> and <code>apk add</code> reach the internet, with TLS inside the guest. Without one, <code>curl</code> goes through the browser's fetch, so sites must allow cross-origin requests.</li><li>No graphics yet, so apps are terminal apps. Threads work, but take turns on one CPU.</li>
       <li>Files live in memory and are gone when you reload.</li>
       <li>It interprets every instruction, so heavy computation is slow.</li>
     </ul>

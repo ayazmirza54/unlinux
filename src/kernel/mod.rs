@@ -5,6 +5,7 @@
 
 pub mod fs;
 pub mod mmu;
+pub mod net;
 mod syscalls;
 pub mod tty;
 
@@ -62,12 +63,16 @@ pub enum FKind {
     Dir { ino: Ino, pos: usize },
     PipeR(Rc<RefCell<Pipe>>),
     PipeW(Rc<RefCell<Pipe>>),
+    /// One end of a socketpair: reads the first pipe, writes the second.
+    Pair(Rc<RefCell<Pipe>>, Rc<RefCell<Pipe>>),
     Dev(u32),
     /// Terminal n: one per tab in the page (0 is the console).
     Tty(usize),
     EventFd(Rc<RefCell<u64>>),
     /// /dev/fetch: one HTTP request, performed by the page with fetch().
     Fetch(Rc<RefCell<Fetch>>),
+    /// An AF_INET socket: TCP carried by the page over Wisp, UDP only for DNS.
+    Sock(Rc<RefCell<net::Sock>>),
     /// epoll: fd -> (events, data).
     Epoll(Rc<RefCell<BTreeMap<i32, (u32, u64)>>>),
 }
@@ -82,6 +87,10 @@ impl Drop for File {
         match &self.kind {
             FKind::PipeR(p) => p.borrow_mut().readers -= 1,
             FKind::PipeW(p) => p.borrow_mut().writers -= 1,
+            FKind::Pair(r, w) => {
+                r.borrow_mut().readers -= 1;
+                w.borrow_mut().writers -= 1;
+            }
             _ => {}
         }
     }
@@ -172,6 +181,7 @@ pub struct Kernel {
     pub fetch_queue: Vec<u32>,
     pub fetches: BTreeMap<u32, Rc<RefCell<Fetch>>>,
     pub next_fetch: u32,
+    pub net: net::Net,
 }
 
 static mut K: Option<Kernel> = None;
@@ -684,7 +694,7 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
         }
     }
     let seed = mmu::now_ms().to_bits() | 1;
-    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed, timers: Vec::new(), next_timer: 1, fetch_queue: Vec::new(), fetches: BTreeMap::new(), next_fetch: 1 };
+    let mut kern = Kernel { fs, ttys: vec![tty::Tty::new(cols, rows)], procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed, timers: Vec::new(), next_timer: 1, fetch_queue: Vec::new(), fetches: BTreeMap::new(), next_fetch: 1, net: Default::default() };
     kern.start_session(1, 0, None)?;
     unsafe { *std::ptr::addr_of_mut!(K) = Some(kern) };
     Ok(())
@@ -735,6 +745,21 @@ pub fn fetch_done(id: u32, resp: &[u8]) {
     if let Some(f) = k().fetches.remove(&id) {
         f.borrow_mut().resp = Some(resp.to_vec());
     }
+}
+
+/// Network host side: the next request ([op][id u32][payload], see net::Net::take).
+pub fn net_take() -> Option<Vec<u8>> {
+    k().net.take()
+}
+pub fn net_data(id: u32, d: &[u8]) {
+    k().net.data(id, d)
+}
+pub fn net_closed(id: u32, reason: u8) {
+    k().net.closed(id, reason)
+}
+/// Whether the page has a working proxy connection; without one, connect fails with ENETUNREACH.
+pub fn net_up(up: bool) {
+    k().net.set_up(up)
 }
 
 /// Unpacks another tarball over the file system (installing an app).
@@ -840,6 +865,22 @@ mod exports {
     #[unsafe(no_mangle)]
     pub extern "C" fn un_fetch_done(id: u32, ptr: *mut u8, len: usize) {
         super::fetch_done(id, &take(ptr, len));
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_net_take() -> usize {
+        super::net_take().map_or(0, out)
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_net_data(id: u32, ptr: *mut u8, len: usize) {
+        super::net_data(id, &take(ptr, len));
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_net_close(id: u32, reason: u32) {
+        super::net_closed(id, reason as u8);
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn un_net_up(up: u32) {
+        super::net_up(up != 0);
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn un_add_tar(ptr: *mut u8, len: usize) {

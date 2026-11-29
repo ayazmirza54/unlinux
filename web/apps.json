@@ -10,6 +10,7 @@
   {"id": "vim", "name": "Vim", "category": "Tools", "packages": ["vim"], "run": "vim", "about": "The editor"},
   {"id": "nano", "name": "Nano", "category": "Tools", "packages": ["nano"], "run": "nano", "about": "Simple editor"},
   {"id": "jq", "name": "jq", "category": "Tools", "packages": ["jq"], "run": "echo '{\"os\":\"unlinux\",\"arch\":\"aarch64\"}' | jq .; exec sh", "about": "JSON processor"},
+  {"id": "curl", "name": "curl", "category": "Tools", "packages": ["curl"], "run": "curl --version; exec sh", "about": "The real curl, over the network proxy"},
   {"id": "sqlite", "name": "SQLite", "category": "Databases", "packages": ["sqlite"], "run": "sqlite3 /root/demo.db", "about": "SQL database engine"},
   {"id": "nethack", "name": "NetHack", "category": "Games", "packages": ["nethack"], "run": "nethack", "about": "The dungeon crawler"},
   {"id": "bsdgames", "name": "BSD games", "category": "Games", "packages": ["bsd-games"], "run": "echo 'Installed: adventure, hangman, robots, worm and more in /usr/bin'; exec sh", "about": "Classic terminal games"},

@@ -1,0 +1,9 @@
+{
+  "name": "unlinux-wisp-proxy",
+  "private": true,
+  "description": "The network proxy for unlinux guests (Wisp over WebSocket)",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node index.mjs" },
+  "dependencies": { "@mercuryworkshop/wisp-js": "0.5.3" }
+}

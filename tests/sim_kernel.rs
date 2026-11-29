@@ -83,3 +83,70 @@ fn curl_through_dev_fetch() {
     }
     assert!(posted, "POST request carried the wrong method, header or body");
 }
+
+#[test]
+fn tcp_and_dns_through_the_host() {
+    // A local web server stands in for the internet; the test plays the Wisp proxy.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in server.incoming().flatten() {
+            let mut c = c;
+            let mut buf = [0u8; 4096];
+            let n = std::io::Read::read(&mut c, &mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = format!("served {}", req.lines().next().unwrap_or(""));
+            let _ = std::io::Write::write_all(&mut c, format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    let script = format!("wget -qO- http://unlinux.test:{port}/hello; echo; echo rc=$?; wget -qO- http://unlinux.test:1/; echo rc=$?; exit 0\n");
+    let _turn = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(path) = std::env::var("UNLINUX_ROOTFS_TAR") else { return };
+    kernel::boot(&std::fs::read(path).unwrap(), 80, 24).unwrap();
+    kernel::net_up(true);
+    let mut conns: std::collections::HashMap<u32, std::net::TcpStream> = Default::default();
+    let (mut out, mut fed, mut hosts) = (Vec::new(), false, Vec::new());
+    for _ in 0..20_000 {
+        let s = kernel::k().run(2_000_000);
+        out.extend(kernel::take_output(0));
+        while let Some(m) = kernel::net_take() {
+            let id = u32::from_le_bytes(m[1..5].try_into().unwrap());
+            match m[0] {
+                1 => {
+                    let (p, host) = (u16::from_le_bytes([m[5], m[6]]), String::from_utf8_lossy(&m[7..]).into_owned());
+                    hosts.push(host.clone());
+                    match std::net::TcpStream::connect(("127.0.0.1", p)) {
+                        Ok(c) if host == "unlinux.test" => { conns.insert(id, c); }
+                        _ => kernel::net_closed(id, 0x42),
+                    }
+                }
+                2 => {
+                    let Some(c) = conns.get_mut(&id) else { continue }; // data for a stream that already failed, as a proxy drops it
+                    std::io::Write::write_all(c, &m[5..]).unwrap();
+                    let mut resp = Vec::new();
+                    let _ = std::io::Read::read_to_end(c, &mut resp); // HTTP/1.0: the server closes when done
+                    kernel::net_data(id, &resp);
+                    kernel::net_closed(id, 2);
+                }
+                _ => { conns.remove(&id); }
+            }
+        }
+        if let Status::Halted(_) = s {
+            break;
+        }
+        if s == Status::Idle {
+            if !fed {
+                kernel::input(0, script.as_bytes());
+                fed = true;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    let out = String::from_utf8_lossy(&out);
+    println!("{out}");
+    assert!(hosts.iter().all(|h| h == "unlinux.test"), "the proxy must get the name, not a placeholder address: {hosts:?}");
+    assert!(out.contains("served GET /hello HTTP/1.1") || out.contains("served GET /hello HTTP/1.0"), "the request went through");
+    assert!(out.contains("rc=0"), "a fetch that worked");
+    assert!(out.contains("Connection reset by peer") && out.contains("rc=1"), "an unreachable port fails as a reset, as over Wisp");
+}

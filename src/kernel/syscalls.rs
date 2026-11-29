@@ -3,6 +3,7 @@
 use super::fs::{self, Ino, Kind, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use super::mmu::{self, copy_in, copy_out, ld, page_up, read_cstr, st};
 use super::*;
+use super::net;
 use mmu::Shared;
 
 const EPERM: i64 = 1;
@@ -23,6 +24,9 @@ const ERANGE: i64 = 34;
 const ENOSYS: i64 = 38;
 const ENOTEMPTY: i64 = 39;
 const EAFNOSUPPORT: i64 = 97;
+const EOPNOTSUPP: i64 = 95;
+const ENOTSOCK: i64 = 88;
+const ENOTCONN: i64 = 107;
 
 const AT_FDCWD: i32 = -100;
 const O_ACCMODE: u64 = 3;
@@ -130,6 +134,7 @@ fn file_stat(k: &Kernel, f: &File) -> [u8; 128] {
         FKind::PipeR(_) | FKind::PipeW(_) => stat_bytes(k, None, 0o010600, 0),
         FKind::Tty(n) => stat_bytes(k, None, S_IFCHR | 0o620, 0x8800 + *n as u64),
         FKind::EventFd(_) | FKind::Epoll(_) | FKind::Fetch(_) => stat_bytes(k, None, 0o600, 0),
+        FKind::Sock(_) | FKind::Pair(..) => stat_bytes(k, None, 0o140777, 0),
         FKind::Dev(_) => stat_bytes(k, None, S_IFCHR | 0o666, 0x103),
     }
 }
@@ -150,7 +155,7 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
             Ok(Some(d[s..e].to_vec()))
         }
         FKind::Dir { .. } => Err(-EISDIR),
-        FKind::PipeR(pipe) => {
+        FKind::PipeR(pipe) | FKind::Pair(pipe, _) => {
             let mut pp = pipe.borrow_mut();
             if pp.buf.is_empty() {
                 if pp.writers == 0 {
@@ -166,6 +171,7 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
         FKind::Dev(2) => Ok(Some(vec![0; n])),
         FKind::Dev(4) => Ok(Some((0..n).map(|_| k.random() as u8).collect())),
         FKind::Dev(_) | FKind::Epoll(_) => Ok(Some(Vec::new())),
+        FKind::Sock(s) => net::Net::recv(s, n, nonblock, false).map(|r| r.map(|(v, _)| v)),
         FKind::Fetch(fr) => {
             let mut f = fr.borrow_mut();
             if !f.sent {
@@ -202,7 +208,7 @@ fn do_read(k: &mut Kernel, f: &FileRef, n: usize) -> Result<Option<Vec<u8>>, i64
 
 fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize, i64> {
     let mut f = f.borrow_mut();
-    if f.flags & O_ACCMODE == 0 && !matches!(f.kind, FKind::PipeW(_) | FKind::Dev(_) | FKind::Fetch(_)) {
+    if f.flags & O_ACCMODE == 0 && !matches!(f.kind, FKind::PipeW(_) | FKind::Dev(_) | FKind::Fetch(_) | FKind::Sock(_)) {
         return Err(-EBADF);
     }
     let append = f.flags & O_APPEND != 0;
@@ -223,7 +229,7 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
             *off += data.len() as u64;
             Ok(data.len())
         }
-        FKind::PipeW(pipe) => {
+        FKind::PipeW(pipe) | FKind::Pair(_, pipe) => {
             let mut pp = pipe.borrow_mut();
             if pp.readers == 0 {
                 k.signal(p.pid, 13);
@@ -237,6 +243,13 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
             Ok(data.len())
         }
         FKind::Dev(_) => Ok(data.len()),
+        FKind::Sock(s) => {
+            let r = k.net.send(s, data, None);
+            if r == Err(-EPIPE) {
+                k.signal(p.pid, 13);
+            }
+            r
+        }
         FKind::Fetch(fr) => {
             let mut f = fr.borrow_mut();
             if f.sent {
@@ -258,12 +271,13 @@ fn do_write(k: &mut Kernel, p: &Proc, f: &FileRef, data: &[u8]) -> Result<usize,
 
 fn readable(k: &Kernel, f: &File) -> bool {
     match &f.kind {
-        FKind::PipeR(pp) => {
+        FKind::PipeR(pp) | FKind::Pair(pp, _) => {
             let pp = pp.borrow();
             !pp.buf.is_empty() || pp.writers == 0
         }
         FKind::Tty(t) => k.ttys[*t].readable(),
         FKind::EventFd(c) => *c.borrow() > 0,
+        FKind::Sock(s) => net::Net::readable(&s.borrow()),
         FKind::Fetch(f) => { let f = f.borrow(); !f.sent || f.resp.is_some() } // unsent: let the read happen, it sends
         _ => true,
     }
@@ -884,6 +898,10 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
                 FKind::Tty(n) => Some(n),
                 _ => None,
             };
+            if let (FKind::Sock(s), 0x541b) = (&f.borrow().kind, a[1]) {
+                st(a[2], s.borrow().rx.len() as i32); // FIONREAD
+                return Ret(0);
+            }
             match tty {
                 Some(n) => tty_ioctl(k, p, n, a[1], a[2]),
                 None if a[1] == 0x5421 => 0,
@@ -1449,7 +1467,61 @@ fn dispatch(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
             copy_out(a[0], &b);
             0
         }
-        198 | 199 => -EAFNOSUPPORT, // no network in the browser
+        198 => {
+            // AF_INET only: programs fall back from IPv6, and there is no AF_UNIX networking here
+            let ty = a[1] & 0xf;
+            if a[0] != 2 || !(ty == 1 || ty == 2) {
+                return Ret(-EAFNOSUPPORT);
+            }
+            let s = k.net.socket(ty == 2);
+            alloc_fd(p, new_file(FKind::Sock(Rc::new(RefCell::new(s))), 2 | (a[1] & O_NONBLOCK)), a[1] & O_CLOEXEC != 0, 0)
+        }
+        199 => {
+            // socketpair (AF_UNIX): two pipes, crossed
+            if a[0] != 1 {
+                return Ret(-EAFNOSUPPORT);
+            }
+            let pipe = || Rc::new(RefCell::new(Pipe { readers: 1, writers: 1, ..Default::default() }));
+            let (x, y) = (pipe(), pipe());
+            let fl = 2 | (a[1] & O_NONBLOCK);
+            let s0 = alloc_fd(p, new_file(FKind::Pair(x.clone(), y.clone()), fl), a[1] & O_CLOEXEC != 0, 0);
+            let s1 = alloc_fd(p, new_file(FKind::Pair(y, x), fl), a[1] & O_CLOEXEC != 0, 0);
+            st(a[3], s0 as i32);
+            st(a[3] + 4, s1 as i32);
+            0
+        }
+        102 | 103 => {
+            // getitimer / setitimer, ITIMER_REAL only (alarm): a POSIX timer sending SIGALRM
+            if a[0] != 0 {
+                return Ret(-EINVAL);
+            }
+            let id = -p.tgid; // one per process, apart from timer_create ids
+            if !k.timers.iter().any(|t| t.id == id) {
+                k.timers.push(Timer { id, tid: p.tgid, sig: 14, at: None, interval: 0.0 });
+            }
+            let t = k.timers.iter_mut().find(|t| t.id == id).unwrap();
+            let now = mmu::now_ms();
+            let tv = |ptr: u64| ld::<i64>(ptr) as f64 * 1000.0 + ld::<i64>(ptr + 8) as f64 / 1000.0;
+            let put_tv = |ptr: u64, ms: f64| {
+                st(ptr, (ms / 1000.0).floor() as i64);
+                st(ptr + 8, ((ms % 1000.0) * 1000.0) as i64);
+            };
+            let old = if nr == 102 { a[1] } else { a[2] };
+            if old != 0 {
+                put_tv(old, t.interval);
+                put_tv(old + 16, t.at.map_or(0.0, |at| (at - now).max(0.0)));
+            }
+            if nr == 103 && a[1] != 0 {
+                t.interval = tv(a[1]);
+                let v = tv(a[1] + 16);
+                t.at = (v > 0.0).then_some(now + v);
+            }
+            0
+        }
+        201 | 202 | 242 => -EOPNOTSUPP, // listen, accept: outbound connections only
+        200 | 208 | 210 => 0,                // bind, setsockopt, shutdown (Wisp has no half-close)
+        203 | 206 | 207 | 204 | 205 | 209 | 211 | 212 => return sock_call(k, p, nr, a),
+        32 => 0, // flock: one machine, nobody to contend with
         214 => {
             let mm = &mut p.mm;
             let want = a[0];
@@ -1577,4 +1649,100 @@ impl Kernel {
     fn deliverable_now(&self, p: &Proc) -> bool {
         self.pending.get(&p.pid).copied().unwrap_or(0) & !p.mask != 0
     }
+}
+
+/// connect, sendto, recvfrom, getsockname, getpeername, getsockopt.
+fn sock_call(k: &mut Kernel, p: &mut Proc, nr: u64, a: [u64; 6]) -> R {
+    let f = match get(p, a[0]) {
+        Ok(f) => f,
+        Err(e) => return Ret(e),
+    };
+    let (s, nonblock) = match &f.borrow().kind {
+        FKind::Sock(s) => (s.clone(), f.borrow().flags & O_NONBLOCK != 0),
+        _ => return Ret(-ENOTSOCK),
+    };
+    let addr = |ptr: u64, len: u64| if ptr == 0 { None } else { net::sockaddr_in(&copy_in(ptr, (len as usize).min(16))) };
+    let put_addr = |ptr: u64, lenp: u64, ip: [u8; 4], port: u16| {
+        if ptr != 0 {
+            copy_out(ptr, &net::sockaddr_bytes(ip, port));
+            st(lenp, 16u32);
+        }
+    };
+    Ret(match nr {
+        203 => match addr(a[1], a[2]) {
+            Some((ip, port)) => k.net.connect(&s, ip, port),
+            None => -EAFNOSUPPORT,
+        },
+        206 => {
+            let r = k.net.send(&s, &copy_in(a[1], a[2] as usize), addr(a[4], a[5]));
+            if r == Err(-EPIPE) && a[3] & 0x4000 == 0 {
+                k.signal(p.pid, 13); // unless MSG_NOSIGNAL
+            }
+            r.map_or_else(|e| e, |n| n as i64)
+        }
+        211 => {
+            // sendmsg: gather msg_iov, address from msg_name
+            let m = a[1];
+            let iov: Vec<u8> = (0..ld::<u64>(m + 24)).flat_map(|i| copy_in(ld::<u64>(ld::<u64>(m + 16) + 16 * i), ld::<u64>(ld::<u64>(m + 16) + 16 * i + 8) as usize)).collect();
+            let r = k.net.send(&s, &iov, addr(ld::<u64>(m), ld::<u32>(m + 8) as u64));
+            if r == Err(-EPIPE) && a[2] & 0x4000 == 0 {
+                k.signal(p.pid, 13);
+            }
+            r.map_or_else(|e| e, |n| n as i64)
+        }
+        212 => {
+            // recvmsg: scatter into msg_iov, source into msg_name, no control data
+            let m = a[1];
+            let iovs: Vec<(u64, usize)> = (0..ld::<u64>(m + 24)).map(|i| (ld::<u64>(ld::<u64>(m + 16) + 16 * i), ld::<u64>(ld::<u64>(m + 16) + 16 * i + 8) as usize)).collect();
+            match net::Net::recv(&s, iovs.iter().map(|v| v.1).sum(), nonblock || a[2] & 0x40 != 0, a[2] & 2 != 0) {
+                Ok(Some((v, src))) => {
+                    let mut at = 0;
+                    for (base, len) in iovs {
+                        let n = len.min(v.len() - at);
+                        copy_out(base, &v[at..at + n]);
+                        at += n;
+                    }
+                    if let Some((ip, port)) = src {
+                        put_addr(ld::<u64>(m), m + 8, ip, port);
+                    }
+                    st(m + 40, 0u64);
+                    st(m + 48, 0u32);
+                    v.len() as i64
+                }
+                Ok(None) => return k.interrupted(p).map_or(Block, Ret),
+                Err(e) => e,
+            }
+        }
+        207 => match net::Net::recv(&s, a[2] as usize, nonblock || a[3] & 0x40 != 0, a[3] & 2 != 0) {
+            Ok(Some((v, src))) => {
+                copy_out(a[1], &v);
+                if let Some((ip, port)) = src {
+                    put_addr(a[4], a[5], ip, port);
+                }
+                v.len() as i64
+            }
+            Ok(None) => return k.interrupted(p).map_or(Block, Ret),
+            Err(e) => e,
+        },
+        204 => {
+            put_addr(a[1], a[2], [10, 0, 2, 15], 49152 + (s.borrow().id % 16384) as u16);
+            0
+        }
+        205 => match s.borrow().peer {
+            Some((ip, port)) => {
+                put_addr(a[1], a[2], ip, port);
+                0
+            }
+            None => -ENOTCONN,
+        },
+        _ => {
+            // getsockopt: SO_ERROR is 0 (failures surface on read), SO_TYPE the socket type, the rest 0
+            let v: i32 = if (a[1], a[2]) == (1, 3) { if s.borrow().udp { 2 } else { 1 } } else { 0 };
+            if a[3] != 0 {
+                st(a[3], v);
+                st(a[4], 4u32);
+            }
+            0
+        }
+    })
 }

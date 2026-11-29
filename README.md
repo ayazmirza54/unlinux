@@ -74,13 +74,25 @@ and signal handlers, with futexes, `epoll`, `eventfd` and POSIX timers, so Node 
 worker threads, libuv's event loop) and Ruby run. Anonymous memory is demand-paged, so
 V8's large address-space reservations cost nothing until touched.
 
-`curl` works for HTTP(S): a tab can't open raw sockets, so the kernel exposes `/dev/fetch`,
-the page performs the request with the browser's `fetch()`, and a small `curl`
-(`src/kernel/curl.sh`: `-s -f -i -I -X -H -d -o -O -L`, bundled flags like `-fsSL`) wraps it.
-The browser's CORS rules apply: APIs that allow cross-origin requests (GitHub's API, httpbin)
-work; sites that don't (example.com) fail with curl's exit code 7.
+**Networking** works the way unkernel does it. A tab can't open TCP connections, so each
+guest TCP connection becomes a stream the page carries over [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
+(TCP over one WebSocket) to a proxy, which opens the real connection. DNS is answered in the
+kernel: every name gets a placeholder address in 198.18.0.0/15, and the proxy resolves the
+real name when the guest connects. TLS runs inside the guest (OpenSSL), so the proxy sees
+host names and ports, never content. With a proxy set, the real Alpine `curl` is installed
+and `curl`, `wget` and `apk add` reach the internet as on any Linux box.
 
-What it doesn't do: raw network (so `apk add`, `git clone` and `wget` don't reach the internet), graphics, `/proc` (so `ps` shows nothing), stopping jobs with
+- **The proxy:** `server/` is a ready-to-run wisp-js server (`npm install && node index.mjs`, or the
+  Dockerfile). It allows ports 80 and 443 only, blocks private and loopback addresses, and accepts
+  only the origins in `ALLOWED_ORIGINS`. Vercel's acceptable use policy rules out proxies, so
+  host it elsewhere.
+- **Point the page at it:** Settings, Network proxy, or `?wisp=wss://your-proxy/` in the URL.
+- **Wisp limits** (as in unkernel): every name resolves and a bad one fails at connect time as a reset; no
+  half-close; no UDP beyond DNS; no inbound connections.
+- **Without a proxy,** `/usr/bin/curl` is a fallback that goes through the browser's `fetch()` via
+  `/dev/fetch`, so only sites that allow cross-origin requests answer.
+
+What it doesn't do: graphics, `/proc` (so `ps` shows nothing), stopping jobs with
 Ctrl-Z, and persistence (files live in memory until reload). Threads take turns on one
 CPU, and every instruction is interpreted: Node's REPL takes about 4 s to start and irb
 about 20 s.
