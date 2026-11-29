@@ -1,183 +1,449 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: MIT. Desktop layout after unkernel.dev by Pooya Parsa (MIT). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>unlinux</title>
 <meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="Alpine Linux for aarch64, running in your browser: a Rust CPU emulator and simulated kernel compiled to WebAssembly.">
+<meta name="theme-color" content="#0f1a1f">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;600&display=swap">
 <style>
-/* Layout: one screen. A thin instrument bar over a terminal that takes the rest. */
+/* Layout: a desktop. Status bar on top, one glass terminal window, a floating dock. */
 :root {
-  --ground: #0d1117;     /* page */
-  --panel: #131a22;      /* terminal well */
-  --line: #233040;       /* hairlines */
-  --ink: #d5dde6;        /* text */
-  --muted: #8796a8;      /* secondary text */
-  --signal: #f2a65a;     /* amber: the one accent */
-  --ok: #7ec699;
-  --bad: #ef7d7d;
-  --ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-  color-scheme: dark;
+  --glass: rgba(246, 248, 249, 0.74);
+  --glass-edge: rgba(255, 255, 255, 0.55);
+  --chip: rgba(15, 30, 40, 0.07);
+  --ink: #1d2328;
+  --muted: #66727c;
+  --accent: #8250df;
+  --ok: #1a7f37;
+  --bar-ink: #f4f7f8;
+  --shadow: 0 24px 60px rgba(8, 20, 28, 0.35), 0 2px 8px rgba(8, 20, 28, 0.18);
+  --ui: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
-html, body { height: 100%; }
-body {
-  background: var(--ground); color: var(--ink); font-family: var(--ui);
-  display: flex; flex-direction: column; overflow: hidden;
-  padding-left: max(16px, env(safe-area-inset-left, 0px));
-  padding-right: max(16px, env(safe-area-inset-right, 0px));
-  padding-block: 12px;
-  box-sizing: border-box; gap: 10px;
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --glass: rgba(22, 27, 32, 0.78); --glass-edge: rgba(255, 255, 255, 0.10); --chip: rgba(255, 255, 255, 0.09);
+  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --glass: rgba(22, 27, 32, 0.78); --glass-edge: rgba(255, 255, 255, 0.10); --chip: rgba(255, 255, 255, 0.09);
+  --ink: #dfe5ea; --muted: #8d99a4; --accent: #b392f0; --ok: #56d364; color-scheme: dark; }
+html, body { height: 100%; margin: 0; }
+[hidden] { display: none !important; }
+body { background: #0f1a1f; color: var(--ink); font-family: var(--ui); overflow: hidden; }
+#wall { position: fixed; inset: 0; width: 100%; height: 100%; }
+#desktop { position: fixed; inset: 0; display: flex; flex-direction: column; }
+
+.topbar {
+  height: 30px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  color: var(--bar-ink); font-size: 13px; text-shadow: 0 1px 2px rgba(0,0,0,.35); position: relative; z-index: 3;
 }
-header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; }
-h1 { margin: 0; font: 600 18px/1 var(--mono); letter-spacing: -0.01em; }
-h1 span { color: var(--signal); }
-.spec { font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
-.spec b { color: var(--ink); font-weight: 500; }
-.state {
-  margin-left: auto; font: 500 12px/1 var(--mono); letter-spacing: 0.04em; text-transform: uppercase;
-  display: inline-flex; align-items: center; gap: 8px; color: var(--muted);
+.topbar .app { display: flex; align-items: center; gap: 8px; }
+.topbar .app b { font-weight: 600; }
+.topbar .app span { opacity: .75; }
+.tray { display: flex; align-items: center; gap: 12px; }
+.tray [data-tip] { display: inline-flex; position: relative; opacity: .9; }
+.tray svg, .topbar .app svg { width: 15px; height: 15px; }
+.tray .led { position: absolute; right: -3px; bottom: -1px; width: 5px; height: 5px; border-radius: 50%; background: #9aa4ab; }
+.tray [data-busy="1"] .led { background: #6fdd8b; }
+[data-tip]:hover::after, [data-tip]:focus-visible::after {
+  content: attr(data-tip); position: absolute; top: 22px; right: 0; white-space: nowrap; font: 12px var(--ui); text-shadow: none;
+  background: var(--glass); color: var(--ink); padding: 5px 8px; border-radius: 6px; box-shadow: var(--shadow);
+  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
 }
-.state i { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); }
-.state[data-s="running"] i { background: var(--ok); }
-.state[data-s="halted"] i, .state[data-s="error"] i { background: var(--bad); }
-.state[data-s="loading"] i { animation: pulse 1s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .25; } }
-@media (prefers-reduced-motion: reduce) { .state i { animation: none !important; } }
-.well {
-  flex: 1; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
-  padding: 8px 4px 8px 10px; display: flex; min-width: 0;
+
+.area { flex: 1; position: relative; min-height: 0; }
+.win {
+  position: absolute; left: 50%; top: 4%; transform: translateX(-50%);
+  width: min(1066px, calc(100% - 64px)); height: min(700px, calc(100% - 96px));
+  display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; z-index: 2;
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow);
+  backdrop-filter: blur(26px) saturate(1.25); -webkit-backdrop-filter: blur(26px) saturate(1.25);
 }
+.win.max { left: 0; top: 0; transform: none; width: 100%; height: calc(100% - 70px); border-radius: 0; border-width: 0 0 1px; }
+.win[hidden] { display: none; }
+.strip { height: 34px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; color: var(--muted); user-select: none; cursor: default; }
+.strip svg { width: 14px; height: 14px; }
+.tab { font: 13px var(--mono); color: var(--ink); background: var(--chip); padding: 4px 9px; border-radius: 6px; }
+.strip .grow { flex: 1; align-self: stretch; }
+.strip button, .dock button, .dock a {
+  border: 0; background: transparent; color: inherit; padding: 0; cursor: pointer; display: grid; place-items: center;
+}
+.strip button { width: 26px; height: 26px; border-radius: 6px; }
+.strip button:hover { background: var(--chip); color: var(--ink); }
+.strip button svg { width: 12px; height: 12px; }
+.term-wrap { flex: 1; min-height: 0; padding: 4px 6px 8px 12px; display: flex; }
 #term { flex: 1; min-width: 0; min-height: 0; }
-footer { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 16px; }
-footer code { font-family: var(--mono); color: var(--ink); font-size: 12px; }
-footer a { color: var(--signal); }
-@media (max-width: 600px) { .spec .wide { display: none; } }
+
+.dock {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: calc(6px + env(safe-area-inset-bottom, 0px)); z-index: 4;
+  display: flex; gap: 8px; padding: 6px; border-radius: 14px;
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow);
+  backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+}
+.dock button, .dock a { width: 38px; height: 38px; border-radius: 10px; color: var(--ink); position: relative; }
+.dock button:hover, .dock a:hover { background: var(--chip); }
+.dock svg { width: 20px; height: 20px; }
+.dock .term-btn { background: #1d2328; color: #f4f7f8; }
+:root[data-theme="dark"] .dock .term-btn { background: #f4f7f8; color: #1d2328; }
+.dock .term-btn::after { content: ""; position: absolute; bottom: -5px; width: 4px; height: 4px; border-radius: 50%; background: var(--ink); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.pop {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(66px + env(safe-area-inset-bottom, 0px)); z-index: 5;
+  width: min(340px, calc(100% - 32px)); padding: 12px; border-radius: 12px; display: grid; gap: 10px;
+  background: var(--glass); border: 1px solid var(--glass-edge); box-shadow: var(--shadow); color: var(--ink);
+  backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); font-size: 13px;
+}
+.pop h2 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.pop .cmds { display: grid; gap: 4px; }
+.pop .cmds button, .pop .row button {
+  text-align: left; font: 12.5px var(--mono); color: var(--ink); background: var(--chip); border: 0; border-radius: 7px; padding: 7px 9px; cursor: pointer;
+}
+.pop .cmds button span { display: block; color: var(--muted); font-family: var(--ui); margin-top: 2px; }
+.pop .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pop .row div { display: flex; gap: 4px; }
+.pop .row button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.credit { position: absolute; right: max(12px, env(safe-area-inset-right, 0px)); bottom: calc(8px + env(safe-area-inset-bottom, 0px)); font-size: 11px; color: rgba(255,255,255,.6); z-index: 1; }
+.credit a { color: inherit; }
+
+@media (max-width: 640px), (pointer: coarse) {
+  .win, .win.max { left: 0; top: 0; transform: none; width: 100%; height: calc(100% - 62px - env(safe-area-inset-bottom, 0px)); border-radius: 0; border-width: 0; }
+  .strip .winctl, .credit, .tray .wide { display: none; }
+  .topbar { background: var(--glass); color: var(--ink); text-shadow: none; backdrop-filter: blur(20px); }
+}
+@media (prefers-reduced-motion: no-preference) { .win { transition: opacity .15s ease; } }
 .xterm { cursor: text; position: relative; user-select: none; -ms-user-select: none; -webkit-user-select: none; } .xterm.focus, .xterm:focus { outline: none; } .xterm .xterm-helpers { position: absolute; top: 0; z-index: 5; } .xterm .xterm-helper-textarea { padding: 0; border: 0; margin: 0; position: absolute; opacity: 0; left: -9999em; top: 0; width: 0; height: 0; z-index: -5; white-space: nowrap; overflow: hidden; resize: none; } .xterm .composition-view { background: #000; color: #FFF; display: none; position: absolute; white-space: nowrap; z-index: 1; } .xterm .composition-view.active { display: block; } .xterm .xterm-viewport { background-color: #000; overflow-y: scroll; cursor: default; position: absolute; right: 0; left: 0; top: 0; bottom: 0; } .xterm .xterm-screen { position: relative; } .xterm .xterm-screen canvas { position: absolute; left: 0; top: 0; } .xterm .xterm-scroll-area { visibility: hidden; } .xterm-char-measure-element { display: inline-block; visibility: hidden; position: absolute; top: 0; left: -9999em; line-height: normal; } .xterm.enable-mouse-events { cursor: default; } .xterm.xterm-cursor-pointer, .xterm .xterm-cursor-pointer { cursor: pointer; } .xterm.column-select.focus { cursor: crosshair; } .xterm .xterm-accessibility:not(.debug), .xterm .xterm-message { position: absolute; left: 0; top: 0; bottom: 0; right: 0; z-index: 10; color: transparent; pointer-events: none; } .xterm .xterm-accessibility-tree:not(.debug) *::selection { color: transparent; } .xterm .xterm-accessibility-tree { user-select: text; white-space: pre; } .xterm .live-region { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; } .xterm-dim { opacity: 1 !important; } .xterm-underline-1 { text-decoration: underline; } .xterm-underline-2 { text-decoration: double underline; } .xterm-underline-3 { text-decoration: wavy underline; } .xterm-underline-4 { text-decoration: dotted underline; } .xterm-underline-5 { text-decoration: dashed underline; } .xterm-overline { text-decoration: overline; } .xterm-overline.xterm-underline-1 { text-decoration: overline underline; } .xterm-overline.xterm-underline-2 { text-decoration: overline double underline; } .xterm-overline.xterm-underline-3 { text-decoration: overline wavy underline; } .xterm-overline.xterm-underline-4 { text-decoration: overline dotted underline; } .xterm-overline.xterm-underline-5 { text-decoration: overline dashed underline; } .xterm-strikethrough { text-decoration: line-through; } .xterm-screen .xterm-decoration-container .xterm-decoration { z-index: 6; position: absolute; } .xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer { z-index: 7; } .xterm-decoration-overview-ruler { z-index: 8; position: absolute; top: 0; right: 0; pointer-events: none; } .xterm-decoration-top { z-index: 2; position: relative; }
+.xterm-viewport { background: transparent !important; }
 </style>
 </head>
 <body>
-<header>
-  <h1>un<span>linux</span></h1>
-  <div class="spec">
-    <span><b>aarch64</b> userland</span>
-    <span><b>Alpine 3.22</b> busybox, musl</span>
-    <span class="wide">Rust CPU + simulated kernel in <b>WebAssembly</b></span>
+<canvas id="wall" aria-hidden="true"></canvas>
+<div id="desktop">
+  <div class="topbar">
+    <div class="app">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8.5 12.5h5"/></svg>
+      <b>Terminal</b><span>Console</span>
+    </div>
+    <div class="tray">
+      <span id="cpu" data-tip="CPU: starting" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2"/></svg><i class="led"></i></span>
+      <span id="mem" data-tip="Memory" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><rect x="1.5" y="4.5" width="13" height="6" rx="1"/><path d="M4 10.5v2M7 10.5v2M10 10.5v2M13 10.5v2"/></svg></span>
+      <span class="wide" data-tip="Disk: in memory, reset on reload" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><ellipse cx="8" cy="4" rx="5.5" ry="2"/><path d="M2.5 4v8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V4M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></svg></span>
+      <span class="wide" data-tip="Network: none in the browser" tabindex="0"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12M3 3l10 10"/></svg></span>
+    </div>
   </div>
-  <div class="state" id="state" data-s="loading" role="status" aria-live="polite"><i></i><span id="state-text">Loading</span></div>
-</header>
-<div class="well"><div id="term" aria-label="Linux terminal"></div></div>
-<footer>
-  <span>Try <code>ls /bin</code>, <code>vi notes.txt</code>, <code>awk</code>, <code>sh</code> scripts, <code>sleep 2 &amp; jobs</code></span>
-  <span>Files live in memory; reload to start over. No network.</span>
-</footer>
+  <div class="area">
+    <section class="win" id="win" aria-label="Terminal window">
+      <div class="strip" id="strip">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8.5 12.5h5"/></svg>
+        <span class="tab">con</span>
+        <span class="grow"></span>
+        <button class="winctl" id="min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 6h8"/></svg></button>
+        <button class="winctl" id="max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1"/></svg></button>
+      </div>
+      <div class="term-wrap"><div id="term" aria-label="Linux console"></div></div>
+    </section>
+    <div class="pop" id="pop-apps" role="dialog" aria-label="Things to try" hidden>
+      <h2>Try a command</h2>
+      <div class="cmds" id="cmds"></div>
+    </div>
+    <div class="pop" id="pop-settings" role="dialog" aria-label="Settings" hidden>
+      <h2>Settings</h2>
+      <div class="row"><span>Theme</span><div><button data-theme-set="light">Light</button><button data-theme-set="dark">Dark</button><button data-theme-set="">Auto</button></div></div>
+      <div class="row"><span>Text size</span><div><button id="font-down" aria-label="Smaller text">A−</button><button id="font-up" aria-label="Larger text">A+</button></div></div>
+    </div>
+    <nav class="dock" aria-label="Dock">
+      <button id="dock-apps" title="Things to try" aria-label="Things to try" aria-expanded="false"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.7"/><circle cx="10" cy="4" r="1.7"/><circle cx="16" cy="4" r="1.7"/><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/><circle cx="4" cy="16" r="1.7"/><circle cx="10" cy="16" r="1.7"/><circle cx="16" cy="16" r="1.7"/></svg></button>
+      <button id="dock-term" class="term-btn" title="Terminal" aria-label="Terminal"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4-4 4M10 15h6"/></svg></button>
+      <button id="dock-settings" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2v2.2M10 15.8V18M2 10h2.2M15.8 10H18M4.3 4.3l1.6 1.6M14.1 14.1l1.6 1.6M4.3 15.7l1.6-1.6M14.1 5.9l1.6-1.6"/></svg></button>
+      <a id="dock-docs" href="https://github.com/ayazmirza54/unlinux#readme" target="_blank" rel="noopener" title="How it works" aria-label="How it works"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 5.5C8.5 4.2 6 3.8 3 4v11c3-.2 5.5.2 7 1.5 1.5-1.3 4-1.7 7-1.5V4c-3-.2-5.5.2-7 1.5zM10 5.5v11"/></svg></a>
+    </nav>
+    <div class="credit">Layout after <a href="https://unkernel.dev/" target="_blank" rel="noopener">unkernel.dev</a></div>
+  </div>
+</div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
 <script>
-// The tarball, or the same bytes base64-encoded for hosts that won't serve archives.
-const ROOTFS = ["alpine-minirootfs-aarch64.tar.gz", "alpine-minirootfs-aarch64.tar.gz.b64.txt"];
-const stateEl = document.getElementById("state");
-const setState = (s, text) => { stateEl.dataset.s = s; document.getElementById("state-text").textContent = text; };
+// ---------- wallpaper: an original lake-and-forest scene, drawn once per resize ----------
+function paintWall() {
+  const c = document.getElementById("wall"), dpr = Math.min(devicePixelRatio || 1, 2);
+  const W = innerWidth, H = innerHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const sky = g.createLinearGradient(0, 0, 0, H * .62);
+  sky.addColorStop(0, "#3f6f82"); sky.addColorStop(.55, "#8fb7c2"); sky.addColorStop(1, "#cfe1e2");
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  const ridge = (base, amp, color, step) => {
+    g.beginPath(); g.moveTo(0, H);
+    let y = base;
+    for (let x = 0; x <= W + step; x += step) { y += (rnd() - .5) * amp; y = Math.min(Math.max(y, base - amp * 2), base + amp); g.lineTo(x, y); }
+    g.lineTo(W, H); g.closePath(); g.fillStyle = color; g.fill();
+  };
+  ridge(H * .40, 14, "#5f8796", 22);
+  ridge(H * .45, 10, "#3e6676", 16);
+  const lake = g.createLinearGradient(0, H * .47, 0, H * .62);
+  lake.addColorStop(0, "#a9c9cf"); lake.addColorStop(1, "#5d8a98");
+  g.fillStyle = lake; g.fillRect(0, H * .47, W, H * .2);
+  const trees = (base, hMin, hMax, color, n) => {
+    g.fillStyle = color;
+    for (let i = 0; i < n; i++) {
+      const x = rnd() * W, h = hMin + rnd() * (hMax - hMin), w = h * (.28 + rnd() * .1), y = base + rnd() * 30;
+      g.beginPath(); g.moveTo(x, y - h);
+      for (let k = 1; k <= 5; k++) { const t = k / 5; g.lineTo(x - w * t / 2 - 3, y - h + h * t); g.lineTo(x - w * t / 4, y - h + h * t - 4); }
+      for (let k = 5; k >= 1; k--) { const t = k / 5; g.lineTo(x + w * t / 4, y - h + h * t - 4); g.lineTo(x + w * t / 2 + 3, y - h + h * t); }
+      g.closePath(); g.fill();
+    }
+  };
+  g.fillStyle = "#2b4a45"; g.fillRect(0, H * .62, W, H);
+  trees(H * .64, 40, 90, "#2f5149", Math.round(W / 9));
+  g.fillStyle = "#1e3530"; g.fillRect(0, H * .78, W, H);
+  trees(H * .82, 90, 200, "#1d332e", Math.round(W / 14));
+  trees(H * 1.02, 160, 320, "#132420", Math.round(W / 22));
+  const haze = g.createLinearGradient(0, 0, 0, H);
+  haze.addColorStop(0, "rgba(255,255,255,0)"); haze.addColorStop(.5, "rgba(220,235,236,.18)"); haze.addColorStop(1, "rgba(0,0,0,.15)");
+  g.fillStyle = haze; g.fillRect(0, 0, W, H);
+}
+paintWall();
+addEventListener("resize", () => { clearTimeout(paintWall.t); paintWall.t = setTimeout(paintWall, 120); });
 
+// ---------- theme ----------
+const root = document.documentElement;
+const dark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+const termTheme = () => dark()
+  ? { background: "#00000000", foreground: "#dfe5ea", cursor: "#dfe5ea", cursorAccent: "#161b20", selectionBackground: "#b392f055",
+      black: "#3d454d", red: "#ff7b72", green: "#56d364", yellow: "#e3b341", blue: "#79c0ff", magenta: "#b392f0", cyan: "#76e3ea", white: "#dfe5ea", brightBlack: "#8d99a4", brightWhite: "#ffffff" }
+  : { background: "#00000000", foreground: "#1d2328", cursor: "#1d2328", cursorAccent: "#f6f8f9", selectionBackground: "#8250df33",
+      black: "#1d2328", red: "#cf222e", green: "#1a7f37", yellow: "#9a6700", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781", brightBlack: "#57606a", brightWhite: "#1d2328" };
+let prefs = {};
+try { prefs = JSON.parse(localStorage.getItem("unlinux-prefs") || "{}"); } catch {}
+const savePrefs = () => { try { localStorage.setItem("unlinux-prefs", JSON.stringify(prefs)); } catch {} };
+if (prefs.theme) root.dataset.theme = prefs.theme;
+
+// ---------- terminal ----------
 const term = new Terminal({
-  fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono"),
-  fontSize: 14, cursorBlink: true, scrollback: 5000, convertEol: false,
-  theme: { background: "#131a22", foreground: "#d5dde6", cursor: "#f2a65a", cursorAccent: "#131a22", selectionBackground: "#f2a65a55",
-           black: "#1b2430", brightBlack: "#5c6b7d", red: "#ef7d7d", green: "#7ec699", yellow: "#f2c66d", blue: "#79a8e8",
-           magenta: "#c79bd9", cyan: "#6cc7c7", white: "#d5dde6", brightWhite: "#ffffff" },
+  fontFamily: '"Geist Mono", ui-monospace, Menlo, Consolas, monospace', fontSize: prefs.font || (innerWidth < 640 ? 13 : 14),
+  lineHeight: 1.2, cursorBlink: true, scrollback: 5000, allowTransparency: true, theme: termTheme(),
 });
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("term"));
-fit.fit();
-new ResizeObserver(() => fit.fit()).observe(document.querySelector(".well"));
+const refit = () => { try { fit.fit(); } catch {} };
+refit();
+new ResizeObserver(refit).observe(document.querySelector(".term-wrap"));
+document.fonts && document.fonts.ready.then(refit);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { term.options.theme = termTheme(); });
 
-let w = null, tar = null, timer = 0, halted = false;
+// ---------- kernel ----------
+const ROOTFS = ["alpine-minirootfs-aarch64.tar.gz", "alpine-minirootfs-aarch64.tar.gz.b64.txt"];
+let w = null, tar = null, timer = 0, halted = false, busy = false;
 const enc = new TextEncoder();
-const put = (bytes) => { const p = w.un_alloc(bytes.length); new Uint8Array(w.memory.buffer, p, bytes.length).set(bytes); return p; };
+const put = (b) => { const p = w.un_alloc(b.length); new Uint8Array(w.memory.buffer, p, b.length).set(b); return p; };
 const drain = () => { const n = w.un_take_output(); if (n) term.write(new Uint8Array(w.memory.buffer, w.un_out_ptr(), n).slice()); };
 const kick = (ms = 0) => { clearTimeout(timer); timer = setTimeout(tick, ms); };
+const send = (s) => { if (!w || halted) return; const b = enc.encode(s); w.un_input(put(b), b.length); kick(); };
 
 function tick() {
   if (halted) return;
   const t0 = performance.now();
   let s;
   do { s = w.un_run(3000000); drain(); } while (s === 0 && performance.now() - t0 < 14);
+  busy = s === 0;
   if (s >= 2) {
     halted = true;
-    setState("halted", "Halted");
-    term.write(`\r\n\x1b[2m[machine halted, exit code ${s - 2}. Press Enter to boot again]\x1b[0m\r\n`);
-  } else if (s === 0) {
-    kick(0);
-  } else {
-    const t = w.un_next_timer();
-    if (t >= 0) kick(Math.min(t, 1000));
-  }
+    term.write(`\r\n\x1b[2m[  machine halted, exit code ${s - 2}. Press Enter to boot again  ]\x1b[0m\r\n`);
+  } else if (s === 0) kick(0);
+  else { const t = w.un_next_timer(); if (t >= 0) kick(Math.min(t, 1000)); }
 }
 
-function boot() {
-  halted = false;
-  term.reset();
-  if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("The kernel could not start /bin/sh from the rootfs.");
-  setState("running", "Running");
-  kick();
-}
-
-term.onData((d) => {
-  if (!w || !tar) return;
-  if (halted) { if (d.includes("\r")) boot(); return; }
-  const b = enc.encode(d);
-  w.un_input(put(b), b.length);
-  kick();
-});
-term.onResize(({ cols, rows }) => { if (w && tar && !halted) { w.un_resize(cols, rows); kick(); } });
+// systemd-style boot log
+const MiB = (n) => (n / 1048576).toFixed(1) + " MiB";
+const ms = (t) => t < 1000 ? `${Math.round(t)} ms` : `${(t / 1000).toFixed(2)} s`;
+const ok = (msg, t) => term.write(`\r\x1b[K[  \x1b[32mOK\x1b[0m  ] ${msg}${t == null ? "" : ` \x1b[2m(${ms(t)})\x1b[0m`}\r\n`);
+// progress lines are rewritten in place, so they must never wrap
+const doing = (msg) => term.write(`\r\x1b[K[ \x1b[2m....\x1b[0m ] ${msg.length > term.cols - 11 ? msg.slice(0, term.cols - 12) + "…" : msg}`);
+const fail = (msg) => term.write(`\r\x1b[K[\x1b[31mFAILED\x1b[0m] ${msg}\r\n`);
+async function step(msg, fn) { const t = performance.now(); doing(msg); const r = await fn(); return [r, performance.now() - t]; }
 
 async function download(url, label) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
   const total = +r.headers.get("content-length") || 0;
-  const reader = r.body.getReader();
-  const chunks = []; let got = 0;
+  const reader = r.body.getReader(); const chunks = []; let got = 0;
   for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
+    const { done, value } = await reader.read(); if (done) break;
     chunks.push(value); got += value.length;
-    setState("loading", total ? `${label} ${(got / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB` : `${label} ${(got / 1048576).toFixed(1)} MB`);
+    doing(`${label} ${MiB(got)}${total ? " / " + MiB(total) : ""}`);
   }
   return new Blob(chunks);
 }
 
-(async () => {
+// An original pixel mascot (a little aarch64 chip), drawn with half blocks.
+const MASCOT = [
+  "..p.p.p.p..",
+  ".ccccccccc.",
+  "pccccccccep",
+  ".cdcccccdc.",
+  "pcdcccccdcp",
+  ".ccrcccrcc.",
+  "pcccmmmcccp",
+  ".ccccccccc.",
+  "..p.p.p.p..",
+  "...........",
+];
+const PIX = { p: [150, 160, 168], c: [242, 166, 90], e: [255, 214, 160], d: [40, 34, 30], r: [236, 120, 110], m: [120, 60, 40] };
+function mascotLines() {
+  const out = [];
+  for (let y = 0; y < MASCOT.length; y += 2) {
+    let line = "";
+    for (let x = 0; x < MASCOT[y].length; x++) {
+      const a = PIX[MASCOT[y][x]], b = PIX[MASCOT[y + 1][x]];
+      if (a && b) line += `\x1b[38;2;${a}m\x1b[48;2;${b}m▀\x1b[0m`;
+      else if (a) line += `\x1b[38;2;${a}m▀\x1b[0m`;
+      else if (b) line += `\x1b[38;2;${b}m▄\x1b[0m`;
+      else line += " ";
+    }
+    out.push(line.replaceAll(",", ";"));
+  }
+  return out;
+}
+
+function boot() {
+  halted = false;
+  if (w.un_boot(put(tar), tar.length, term.cols, term.rows) !== 0) throw new Error("the kernel could not start /bin/sh");
+  kick();
+}
+
+async function start() {
+  const t0 = performance.now();
+  term.write("\x1b[1munlinux\x1b[0m \x1b[2m· Linux userland on WebAssembly\x1b[0m\r\n\r\n");
   try {
-    setState("loading", "Loading kernel");
-    const wasm = await (await download("unlinux.wasm", "Kernel")).arrayBuffer();
-    const { instance } = await WebAssembly.instantiate(wasm, { env: { now_ms: () => performance.timeOrigin + performance.now() } });
-    w = instance.exports;
+    let [, t] = await step("Checking browser features", async () => {
+      if (!("WebAssembly" in window) || !("DecompressionStream" in window)) throw new Error("this browser lacks WebAssembly or DecompressionStream");
+    });
+    ok("Checked browser features", t);
+    const t1 = performance.now();
+    const wasm = await (await download("unlinux.wasm", "Downloading unlinux.wasm")).arrayBuffer();
+    ok(`Downloaded unlinux.wasm, ${MiB(wasm.byteLength)}`, performance.now() - t1);
+    let inst; [inst, t] = await step("Compiling the kernel", () => WebAssembly.instantiate(wasm, { env: { now_ms: () => performance.timeOrigin + performance.now() } }));
+    w = inst.instance.exports;
+    ok("Compiled the kernel", t);
+    const t2 = performance.now();
     let gz;
-    try { gz = await download(ROOTFS[0], "Alpine rootfs"); } catch {
-      const b64 = await (await download(ROOTFS[1], "Alpine rootfs")).text();
-      const bin = atob(b64.trim());
-      const bytes = new Uint8Array(bin.length);
+    try { gz = await download(ROOTFS[0], "Downloading the Alpine rootfs"); } catch {
+      const b64 = (await (await download(ROOTFS[1], "Downloading the Alpine rootfs")).text()).trim();
+      const bin = atob(b64); const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       gz = new Blob([bytes]);
     }
-    setState("loading", "Unpacking rootfs");
-    const head = new Uint8Array(await gz.slice(0, 2).arrayBuffer());
-    // some hosts send .gz with Content-Encoding: gzip, so it may arrive already unpacked
-    tar = head[0] === 0x1f && head[1] === 0x8b
-      ? new Uint8Array(await new Response(gz.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
-      : new Uint8Array(await gz.arrayBuffer());
-    setState("loading", "Booting");
-    boot();
+    ok(`Downloaded the Alpine rootfs, ${MiB(gz.size)}`, performance.now() - t2);
+    [tar, t] = await step("Unpacking the rootfs", async () => {
+      const head = new Uint8Array(await gz.slice(0, 2).arrayBuffer());
+      // some hosts send .gz with Content-Encoding: gzip, so it may arrive already unpacked
+      return head[0] === 0x1f && head[1] === 0x8b
+        ? new Uint8Array(await new Response(gz.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())
+        : new Uint8Array(await gz.arrayBuffer());
+    });
+    ok(`Unpacked the rootfs, ${MiB(tar.length)}`, t);
+    [, t] = await step("Starting the kernel", async () => w.un_boot(put(tar), tar.length, term.cols, term.rows) === 0 || Promise.reject(new Error("the kernel could not start /bin/sh")));
+    ok("Started the kernel", t);
+    ok(`Allocated ${MiB(w.memory.buffer.byteLength)} of memory`);
+    ok("Started Alpine Linux 3.22");
+    const m = mascotLines();
+    const info = ["", `\x1b[2mBooted in\x1b[0m \x1b[1m${(Math.max(performance.now() - t0, 1) / 1000).toFixed(2)} s\x1b[0m \x1b[2mon 1 CPU\x1b[0m`,
+      `\x1b[2mSource   \x1b[0m github.com/ayazmirza54/unlinux`, `\x1b[2mTry      \x1b[0m the \x1b[1m⠿\x1b[0m button in the dock`, ""];
+    term.write("\r\n" + (term.cols >= 64
+      ? m.map((l, i) => ` ${l}   ${info[i] || ""}`)
+      : [...m.map((l) => ` ${l}`), ...info.filter(Boolean)]).join("\r\n") + "\r\n\r\n");
+    term.write("Welcome to Alpine Linux 3.22 on unlinux (aarch64)\r\n");
+    kick();
     term.focus();
   } catch (e) {
-    setState("error", "Failed");
-    term.write(`\x1b[31munlinux could not start: ${e.message}\x1b[0m\r\n`);
+    fail(e.message);
     console.error(e);
   }
-})();
+}
+start();
+
+term.onData((d) => {
+  if (!w || !tar) return;
+  if (halted) { if (d.includes("\r")) { term.write("\r\n"); boot(); } return; }
+  send(d);
+});
+term.onResize(({ cols, rows }) => { if (w && tar && !halted) { w.un_resize(cols, rows); kick(); } });
+
+// ---------- status bar ----------
+setInterval(() => {
+  const cpu = document.getElementById("cpu");
+  cpu.dataset.busy = busy ? "1" : "0";
+  cpu.dataset.tip = !w ? "CPU: starting" : halted ? "CPU: halted" : busy ? "CPU: aarch64, running" : "CPU: aarch64, idle";
+  if (w) document.getElementById("mem").dataset.tip = `Memory: ${MiB(w.memory.buffer.byteLength)} of WebAssembly memory`;
+}, 500);
+
+// ---------- window manager ----------
+const win = document.getElementById("win");
+document.getElementById("max").onclick = () => { win.classList.toggle("max"); win.style.left = win.style.top = ""; };
+document.getElementById("min").onclick = () => { win.hidden = true; };
+document.getElementById("dock-term").onclick = () => { win.hidden = false; closePops(); refit(); term.focus(); };
+let drag = null;
+document.getElementById("strip").addEventListener("pointerdown", (e) => {
+  if (e.target.closest("button") || win.classList.contains("max") || matchMedia("(max-width: 640px), (pointer: coarse)").matches) return;
+  const r = win.getBoundingClientRect(), a = win.parentElement.getBoundingClientRect();
+  drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, a };
+  win.style.transform = "none"; win.style.left = r.left - a.left + "px"; win.style.top = r.top - a.top + "px";
+  e.currentTarget.setPointerCapture(e.pointerId);
+});
+document.getElementById("strip").addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  win.style.left = Math.max(-win.offsetWidth + 80, Math.min(e.clientX - drag.a.left - drag.dx, drag.a.width - 80)) + "px";
+  win.style.top = Math.max(0, Math.min(e.clientY - drag.a.top - drag.dy, drag.a.height - 40)) + "px";
+});
+document.getElementById("strip").addEventListener("pointerup", () => { drag = null; });
+document.getElementById("strip").addEventListener("dblclick", (e) => { if (!e.target.closest("button")) document.getElementById("max").click(); });
+
+// ---------- dock popovers ----------
+const pops = { "dock-apps": "pop-apps", "dock-settings": "pop-settings" };
+function closePops() { for (const [b, p] of Object.entries(pops)) { document.getElementById(p).hidden = true; document.getElementById(b).setAttribute("aria-expanded", "false"); } }
+for (const [b, p] of Object.entries(pops)) document.getElementById(b).onclick = (e) => {
+  e.stopPropagation();
+  const open = document.getElementById(p).hidden;
+  closePops();
+  document.getElementById(p).hidden = !open;
+  document.getElementById(b).setAttribute("aria-expanded", String(open));
+};
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".pop, .dock")) closePops(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePops(); });
+const TRY = [
+  ["uname -a", "the kernel you're on"],
+  ["cat /etc/os-release", "which distro"],
+  ["ls -la /bin | head -20", "busybox applets"],
+  ["vi hello.txt", "edit a file; :wq saves"],
+  ["seq 1 10 | awk '{s+=$1} END {print s}'", "pipes and awk"],
+  ["sleep 3 & jobs", "background jobs"],
+  ["for i in 1 2 3; do echo $i; sleep 1; done", "a shell loop"],
+];
+for (const [cmd, what] of TRY) {
+  const b = document.createElement("button");
+  b.textContent = cmd;
+  const s = document.createElement("span"); s.textContent = what; b.append(s);
+  b.onclick = () => { closePops(); win.hidden = false; send(cmd + "\r"); term.focus(); };
+  document.getElementById("cmds").append(b);
+}
+const markTheme = () => document.querySelectorAll("[data-theme-set]").forEach((b) => b.setAttribute("aria-pressed", String((root.dataset.theme || "") === b.dataset.themeSet)));
+document.querySelectorAll("[data-theme-set]").forEach((b) => b.onclick = () => {
+  if (b.dataset.themeSet) root.dataset.theme = b.dataset.themeSet; else delete root.dataset.theme;
+  prefs.theme = b.dataset.themeSet; savePrefs(); term.options.theme = termTheme(); markTheme();
+});
+markTheme();
+const setFont = (d) => { term.options.fontSize = Math.max(10, Math.min(22, term.options.fontSize + d)); prefs.font = term.options.fontSize; savePrefs(); refit(); };
+document.getElementById("font-down").onclick = () => setFont(-1);
+document.getElementById("font-up").onclick = () => setFont(1);
 </script>
 </body>
 </html>

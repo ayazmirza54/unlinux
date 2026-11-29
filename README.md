@@ -35,7 +35,8 @@ $ python3 -m http.server -d web 8000    # then open http://localhost:8000
 ```
 
 `web/` is a static site (the page, a ~200 KB wasm kernel and the 4 MB rootfs), so any
-static host can serve it. The terminal is xterm.js.
+static host can serve it. `vercel.json` builds it on Vercel (`web/vercel-build.sh` installs
+Rust there). The terminal is xterm.js; the desktop layout follows unkernel.dev (MIT).
 
 The simulated kernel provides:
 

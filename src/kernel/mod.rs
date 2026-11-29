@@ -511,6 +511,11 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
     let mut fs = Fs::new();
     fs.load_tar(tar);
     fs.add_devices();
+    // Alpine's /etc/profile sets PS1 unconditionally; profile.d runs after it.
+    if let Ok(d) = fs.resolve(fs::ROOT, b"/etc/profile.d", true) {
+        let prompt = b"PS1='\\[\\e[2m\\]\\w\\[\\e[0m\\] \\[\\e[35m\\]\xe2\x87\x92\\[\\e[0m\\] '\n";
+        fs.add(d, b"zz-unlinux-prompt.sh", Kind::File(prompt.to_vec()), fs::S_IFREG | 0o644, 0);
+    }
     let seed = mmu::now_ms().to_bits() | 1;
     let mut kern = Kernel { fs, tty: tty::Tty::new(cols, rows), procs: BTreeMap::new(), pending: HashMap::new(), next_pid: 2, halted: None, rng: seed };
     let console = Rc::new(RefCell::new(File { kind: FKind::Dev(3), flags: 2 }));
@@ -532,7 +537,6 @@ pub fn boot(tar: &[u8], cols: u16, rows: u16) -> Result<(), String> {
         .collect();
     kern.exec(&mut p, b"/bin/sh".to_vec(), vec![b"-sh".to_vec()], env).map_err(|e| format!("cannot start /bin/sh: errno {e}"))?;
     kern.procs.insert(1, p);
-    kern.tty.write(b"unlinux: aarch64 Linux userland on a simulated kernel\n\n");
     unsafe { *std::ptr::addr_of_mut!(K) = Some(kern) };
     Ok(())
 }
